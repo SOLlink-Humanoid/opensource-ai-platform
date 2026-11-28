@@ -979,12 +979,12 @@ async function loadOpenvlaSections() {
     openvlaSectionIds = Array.isArray(model?.sections)
       ? model.sections.map((id) => String(id))
       : [];
-    openvlaServerSection = String(data.active_section || data.default_section || "");
-    if (!openvlaSection) {
-      const saved = localStorage.getItem(OPENVLA_SECTION_KEY) || "";
-      openvlaSection = openvlaSectionIds.includes(saved)
-        ? saved
-        : openvlaServerSection;
+    const active = String(data.active_section || "");
+    const saved = localStorage.getItem(OPENVLA_SECTION_KEY) || "";
+    const first = openvlaSectionIds[0] || "";
+    openvlaServerSection = openvlaSectionIds.includes(active) ? active : first;
+    if (!openvlaSection || !openvlaSectionIds.includes(openvlaSection)) {
+      openvlaSection = openvlaSectionIds.includes(saved) ? saved : first;
     }
     renderOpenvlaSectionSelect();
     if (openvlaSection && openvlaSection !== openvlaServerSection) {

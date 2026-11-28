@@ -223,6 +223,27 @@ class OpenVLAEngine:
             head_layers=head_layers,
         ).to(self.device)
 
+    def _known_section(self, section: str | None) -> str | None:
+        requested = (section or "").strip()
+        if not requested or not self._bundle_sections:
+            return requested or None
+        if requested in self._bundle_sections:
+            return requested
+        key = adapter_key(requested)
+        for sid in self._bundle_sections:
+            if adapter_key(sid) == key:
+                return sid
+        return None
+
+    def _fallback_section(self, section: str | None) -> str:
+        """Use the requested adapter when it exists, otherwise the first one in the bundle."""
+        chosen = self._known_section(section)
+        if chosen:
+            return chosen
+        if self._bundle_sections:
+            return self._bundle_sections[0]
+        return (section or self._default_section or "1").strip() or "1"
+
     def _activate_section_locked(self, section: str) -> None:
         name = adapter_key(section)
         if name not in self._section_heads:
@@ -292,7 +313,10 @@ class OpenVLAEngine:
         self._section_heads = section_heads
         self._section_bundle = True
         self._bundle_sections = list_section_ids(manifest)
+        if not self._bundle_sections:
+            raise ValueError(f"No section ids in {bundle_dir}")
         self._loaded_version = version
+        self._default_section = self._fallback_section(self._default_section)
         self._activate_section_locked(self._default_section)
         self.last_error = None
         _log.info(
@@ -406,14 +430,15 @@ class OpenVLAEngine:
         unnorm_key: str | None = None,
         section: str | None = None,
     ) -> OpenVLAInference:
-        use_section = (section or self._default_section).strip() or "1"
         if self._mock:
+            use_section = self._fallback_section(section or self._default_section)
             return OpenVLAInference(
                 joint_values=[0.0] * load_action_layout().openvla_dim,
                 phase_text=None,
                 section=use_section,
             )
         self.load(version)
+        use_section = self._fallback_section(section or self._default_section)
         assert self._model is not None and self._processor is not None
         import torch
 

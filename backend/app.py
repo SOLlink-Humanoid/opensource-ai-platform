@@ -1102,7 +1102,7 @@ def create_app(
         if not instruction:
             raise HTTPException(status_code=400, detail="Instruction is empty")
         phase_profile = _resolve_openvla_phase_profile(body.phase_profile)
-        section = (body.section or settings.openvla_section).strip() or "1"
+        section = (body.section or "").strip() or None
         engine = _openvla_engine()
         if use_real and not engine.ready:
             raise HTTPException(status_code=503, detail="OpenVLA engine is not ready")
