@@ -23,13 +23,29 @@ from web.planner.schemas import (
     PhaseProfilePayload,
     SavePhasesRequest,
     SaveTaskPolicyRulesRequest,
+    SaveContinuousTasksRequest,
+    ContinuousTasksResponse,
+    ContinuousTaskProfile,
     StopMotionRequest,
     StopMotionResponse,
     TaskPolicyRule,
     TaskPolicyRulesResponse,
     LerobotChunkCheckRequest,
     LerobotChunkCheckResponse,
+    PartialWaistPosesResponse,
+    PartialWaistFileGroup,
+    PartialWaistPoseInfo,
+    WaistJointsResponse,
+    MovePartialWaistRequest,
 )
+from shared.joint_names import BODY_JOINTS
+from web.planner.partial_pose_catalog import (
+    list_waist_pose_catalog,
+    partial_body_poses_dir,
+    waist_joints_from_body_map,
+    waist_joints_from_partial,
+)
+from web.planner.continuous_task_store import ContinuousTaskStore
 from web.planner.task_policy_rules_store import TaskPolicyRulesStore
 from web.planner.lerobot_chunk_analysis import analyze_lerobot_chunk_vs_openvla
 from web.runtime.joint_motion import JointMotionController
@@ -46,6 +62,7 @@ def register_planner_routes(
     state: dict[str, object],
     phase_store: PhaseStore,
     task_rules_store: TaskPolicyRulesStore,
+    continuous_task_store: ContinuousTaskStore,
     pose_catalog: PoseCatalog,
     current_joints: Callable[[], dict[str, float]],
     ros: Callable[[], Any],
@@ -92,6 +109,8 @@ def register_planner_routes(
             }
             if item.number is not None:
                 row["number"] = round(float(item.number), 1)
+            if item.after_phase is not None:
+                row["after_phase"] = int(item.after_phase)
             pose_file = item.pose_file.strip()
             if pose_file:
                 row["pose_file"] = pose_file
@@ -110,6 +129,9 @@ def register_planner_routes(
                     PhaseEntryInput(
                         id=str(row["id"]),
                         number=float(row["number"]) if row.get("number") is not None else None,
+                        after_phase=int(row["after_phase"])
+                        if row.get("after_phase") is not None
+                        else None,
                         description=str(row.get("description") or ""),
                         pose_name=str(row.get("pose_name") or ""),
                         pose_file=str(row.get("pose_file") or ""),
@@ -217,15 +239,73 @@ def register_planner_routes(
             raise HTTPException(status_code=503, detail="Joint motion unavailable")
         return ctrl
 
+    @app.post("/api/motion/move-partial-waist", response_model=ApplyCommandResponse)
+    def motion_move_partial_waist(
+        request: MovePartialWaistRequest,
+    ) -> ApplyCommandResponse:
+        partial_file = str(request.partial_file or "").strip()
+        pose_name = str(request.pose_name or "").strip()
+        if not partial_file or not pose_name:
+            raise HTTPException(
+                status_code=400,
+                detail="partial_file 및 pose_name이 필요합니다",
+            )
+        try:
+            target_joints = waist_joints_from_partial(partial_file, pose_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not target_joints:
+            raise HTTPException(
+                status_code=404,
+                detail="partial 허리 pose를 찾을 수 없습니다",
+            )
+        yaw = target_joints.get("idx05_body_joint5")
+        log.info(
+            "partial waist move %s / %s → idx05=%.4f rad (5 joints)",
+            partial_file,
+            pose_name,
+            float(yaw or 0),
+        )
+        motion_started = time.perf_counter()
+        ctrl = _joint_motion()
+        try:
+            ctrl.start_move(dict(target_joints), speed=float(request.speed))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            log.exception("partial waist move failed")
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        finished = ctrl.wait(timeout=125.0)
+        motion_ms = (time.perf_counter() - motion_started) * 1000.0
+        if not finished:
+            return ApplyCommandResponse(
+                ok=False,
+                message="이동 시간이 초과되었습니다",
+                motion_error_code=1,
+                motion_ms=motion_ms,
+            )
+        return ApplyCommandResponse(
+            ok=True,
+            message="",
+            motion_error_code=0,
+            motion_ms=motion_ms,
+        )
+
     @app.post("/api/motion/move", response_model=ApplyCommandResponse)
     def motion_move(request: ApplyCommandRequest) -> ApplyCommandResponse:
         if not request.target_joints:
             raise HTTPException(status_code=400, detail="No joint targets")
         motion_started = time.perf_counter()
         ctrl = _joint_motion()
+        targets = dict(request.target_joints)
+        if set(BODY_JOINTS) <= set(targets.keys()):
+            log.info(
+                "body move idx05=%.4f rad",
+                float(targets.get("idx05_body_joint5", 0)),
+            )
         try:
             ctrl.start_move(
-                dict(request.target_joints),
+                targets,
                 speed=float(request.speed),
             )
         except ValueError as exc:
@@ -270,6 +350,84 @@ def register_planner_routes(
             motion_ms=motion_ms,
         )
 
+    @app.get("/api/planner/partial-waist-poses", response_model=PartialWaistPosesResponse)
+    def list_partial_waist_poses() -> PartialWaistPosesResponse:
+        groups = [
+            PartialWaistFileGroup(
+                file=str(row["file"]),
+                poses=[
+                    PartialWaistPoseInfo(
+                        name=str(p["name"]),
+                        folder=str(p.get("folder") or ""),
+                    )
+                    for p in row.get("poses") or []
+                ],
+            )
+            for row in list_waist_pose_catalog()
+        ]
+        return PartialWaistPosesResponse(
+            directory=str(partial_body_poses_dir()),
+            files=groups,
+        )
+
+    @app.get("/api/planner/waist-joints", response_model=WaistJointsResponse)
+    def resolve_waist_joints(
+        mode: str = "",
+        partial_file: str = "",
+        pose_name: str = "",
+        profile: str = "",
+        phase_id: str = "",
+    ) -> WaistJointsResponse:
+        token = str(mode or "").strip().lower()
+        if token in {"", "none", "skip"}:
+            return WaistJointsResponse(joints={})
+        if token == "partial":
+            try:
+                joints = waist_joints_from_partial(partial_file, pose_name)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if not joints:
+                raise HTTPException(
+                    status_code=404,
+                    detail="partial 허리 pose를 찾을 수 없습니다",
+                )
+            return WaistJointsResponse(joints=joints)
+        if token == "phase":
+            phase_key = str(phase_id or "").strip()
+            if not phase_key:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Phase 연동 모드에는 OpenVLA 다음 Phase가 필요합니다",
+                )
+            profile_name = str(profile or "").strip() or phase_store.active_profile()
+            phases = phase_store.phases_for(profile_name)
+            phase_row = next(
+                (row for row in phases if str(row.get("id") or "") == phase_key),
+                None,
+            )
+            if not isinstance(phase_row, dict):
+                raise HTTPException(status_code=404, detail="Phase를 찾을 수 없습니다")
+            pose_file = str(phase_row.get("pose_file") or "").strip() or None
+            pose_name_value = str(phase_row.get("pose_name") or "").strip()
+            all_joints = None
+            if pose_name_value:
+                all_joints = pose_catalog.joints_for(pose_name_value, file=pose_file)
+            if not all_joints and phase_key:
+                all_joints = pose_catalog.joints_for_id(phase_key, file=pose_file)
+            if not all_joints:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Phase pose에서 관절을 읽을 수 없습니다",
+                )
+            waist = waist_joints_from_body_map(all_joints)
+            if not waist:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Phase pose에 허리 관절(5)이 없습니다",
+                )
+            return WaistJointsResponse(joints=waist)
+        raise HTTPException(status_code=400, detail=f"지원하지 않는 waist_mode: {mode}")
+
     @app.get("/api/planner/task-policy-rules", response_model=TaskPolicyRulesResponse)
     def list_task_policy_rules() -> TaskPolicyRulesResponse:
         task_rules_store.ensure_file()
@@ -287,6 +445,37 @@ def register_planner_routes(
         except OSError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         return TaskPolicyRulesResponse(file=str(task_rules_store.path), rules=request.rules)
+
+    @app.get("/api/planner/continuous-tasks", response_model=ContinuousTasksResponse)
+    def list_continuous_tasks() -> ContinuousTasksResponse:
+        continuous_task_store.ensure_file()
+        doc = continuous_task_store.read()
+        profiles = [
+            ContinuousTaskProfile.model_validate(row) for row in doc.get("profiles") or []
+        ]
+        return ContinuousTasksResponse(
+            file=str(continuous_task_store.path),
+            active_profile_id=str(doc.get("active_profile_id") or ""),
+            profiles=profiles,
+        )
+
+    @app.put("/api/planner/continuous-tasks", response_model=ContinuousTasksResponse)
+    def save_continuous_tasks(
+        request: SaveContinuousTasksRequest,
+    ) -> ContinuousTasksResponse:
+        payload = {
+            "active_profile_id": request.active_profile_id,
+            "profiles": [p.model_dump() for p in request.profiles],
+        }
+        try:
+            continuous_task_store.replace(payload)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return ContinuousTasksResponse(
+            file=str(continuous_task_store.path),
+            active_profile_id=request.active_profile_id,
+            profiles=request.profiles,
+        )
 
     @app.post(
         "/api/planner/lerobot-chunk-check",

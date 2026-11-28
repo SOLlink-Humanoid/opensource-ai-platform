@@ -7,6 +7,8 @@ import logging
 import shutil
 from pathlib import Path
 
+from .openvla_section_bundle import is_section_bundle
+
 _log = logging.getLogger(__name__)
 
 CUSTOM_CODE_FILES: tuple[str, ...] = (
@@ -118,6 +120,9 @@ def ensure_model_root(model_root: Path | None) -> None:
         if not entry.is_dir():
             continue
         model_dir = entry / "model"
+        if is_section_bundle(model_dir):
+            ensure_custom_code(model_dir / "base")
+            continue
         if (model_dir / "config.json").is_file():
             ensure_custom_code(model_dir)
             continue

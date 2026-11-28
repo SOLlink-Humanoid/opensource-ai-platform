@@ -1,0 +1,25 @@
+# Linux / NVIDIA Thor (aarch64, CUDA 13).
+# Install torch first from the CUDA 13 wheel index, then this file:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
+#   pip install -r requirements-linux.txt
+#
+# Prismatic modeling_prismatic.py refuses to construct unless timm is one of
+# 0.9.10–0.9.16, and warns unless transformers==4.40.1 / tokenizers==0.19.1.
+
+fastapi>=0.115
+uvicorn>=0.32
+pydantic>=2
+pyyaml>=6.0
+numpy
+opencv-python-headless
+pillow
+timm==0.9.16
+transformers==4.40.1
+tokenizers==0.19.1
+safetensors
+accelerate
+sentencepiece
+protobuf
+einops
+ultralytics
+huggingface_hub<0.24

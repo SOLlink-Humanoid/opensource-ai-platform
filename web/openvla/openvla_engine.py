@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +14,12 @@ from shared.action_layout import load_action_layout
 
 from .action_parser import phase_text_from_action_tail
 from .openvla_offline import ensure_custom_code, ensure_model_root
+from .openvla_section_bundle import (
+    adapter_key,
+    is_section_bundle,
+    list_section_ids,
+    read_sections_manifest,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -50,6 +57,7 @@ def pool_last_token(hidden_states, attention_mask):
 class OpenVLAInference:
     joint_values: list[float]
     phase_text: str | None
+    section: str | None = None
 
 
 def _regression_action_dim(model_dir: Path, head_path: Path) -> int:
@@ -117,15 +125,22 @@ class OpenVLAEngine:
         default_unnorm_key: str,
         mock: bool,
         device_preference: str,
+        default_section: str = "1",
     ) -> None:
         self._root = Path(root) if root is not None else None
         self._unnorm_key = default_unnorm_key
         self._mock = mock
         self._preference = device_preference or "cpu"
+        self._default_section = str(default_section).strip() or "1"
         self._model = None
         self._processor = None
         self._head: _ActionHead | None = None
+        self._section_bundle = False
+        self._bundle_sections: list[str] = []
+        self._section_heads: dict[str, _ActionHead] = {}
+        self._active_section: str | None = None
         self._loaded_version: str | None = None
+        self._load_lock = threading.RLock()
         self.device = device_preference or "cpu"
         self.last_error: str | None = None
         if not mock and self._root is not None:
@@ -141,6 +156,28 @@ class OpenVLAEngine:
     @property
     def loaded_version(self) -> str | None:
         return self._loaded_version
+
+    @property
+    def section_bundle(self) -> bool:
+        return self._section_bundle
+
+    @property
+    def available_sections(self) -> list[str]:
+        return list(self._bundle_sections)
+
+    @property
+    def active_section(self) -> str | None:
+        return self._active_section
+
+    def set_active_section(self, section: str) -> None:
+        if self._mock:
+            self._active_section = str(section).strip()
+            return
+        with self._load_lock:
+            if not self._section_bundle:
+                raise RuntimeError("OpenVLA model is not a section bundle")
+            self._activate_section_locked(section)
+            self._default_section = self._active_section or self._default_section
 
     def _resolve_device(self) -> str:
         import torch
@@ -160,70 +197,198 @@ class OpenVLAEngine:
         if self._root is None:
             raise FileNotFoundError("OPENVLA_MODEL_ROOT is not set")
         model_dir = self._root / version / "model"
-        if not (model_dir / "config.json").is_file():
-            raise FileNotFoundError(f"OpenVLA checkpoint not found: {model_dir}")
-        return model_dir
+        if (model_dir / "config.json").is_file() or is_section_bundle(model_dir):
+            return model_dir
+        raise FileNotFoundError(f"OpenVLA checkpoint not found: {model_dir}")
+
+    def _load_action_head(self, adapter_dir: Path) -> _ActionHead:
+        head_path = adapter_dir / "action_regression_head.safetensors"
+        if not head_path.is_file():
+            raise FileNotFoundError(f"Missing regression head in {adapter_dir}")
+        hidden_size = 4096
+        head_layers = 2
+        cfg_path = adapter_dir / "action_regression_config.json"
+        if cfg_path.is_file():
+            try:
+                raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+                hidden_size = int(raw.get("hidden_size", hidden_size))
+                head_layers = int(raw.get("head_layers", head_layers))
+            except (OSError, ValueError, TypeError):
+                pass
+        action_dim = _regression_action_dim(adapter_dir, head_path)
+        return _ActionHead(
+            head_path,
+            action_dim=action_dim,
+            hidden_size=hidden_size,
+            head_layers=head_layers,
+        ).to(self.device)
+
+    def _activate_section_locked(self, section: str) -> None:
+        name = adapter_key(section)
+        if name not in self._section_heads:
+            known = ", ".join(self._bundle_sections) or ", ".join(self._section_heads)
+            raise KeyError(f"Unknown section {section!r}; available: {known}")
+        if hasattr(self._model, "set_adapter"):
+            self._model.set_adapter(name)
+        self._head = self._section_heads[name]
+        self._active_section = None
+        for sid in self._bundle_sections:
+            if adapter_key(sid) == name:
+                self._active_section = sid
+                break
+        if self._active_section is None:
+            self._active_section = str(section).strip()
+
+    def _load_section_bundle(self, version: str, bundle_dir: Path) -> None:
+        from peft import PeftModel
+        from transformers import AutoModelForVision2Seq, AutoProcessor
+
+        import torch
+
+        ensure_custom_code(bundle_dir / "base")
+        manifest = read_sections_manifest(bundle_dir)
+        adapters = list(manifest.get("adapters") or [])
+        if not adapters:
+            raise ValueError(f"No adapters in {bundle_dir}")
+        base_dir = bundle_dir / "base"
+        self.device = self._resolve_device()
+        dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
+        low_cpu_mem = self.device != "cuda"
+        local_only = True
+        processor = AutoProcessor.from_pretrained(
+            str(base_dir),
+            trust_remote_code=True,
+            local_files_only=local_only,
+        )
+        model = AutoModelForVision2Seq.from_pretrained(
+            str(base_dir),
+            trust_remote_code=True,
+            torch_dtype=dtype,
+            low_cpu_mem_usage=low_cpu_mem,
+            local_files_only=local_only,
+        )
+        first = adapters[0]
+        peft = PeftModel.from_pretrained(
+            model,
+            str(bundle_dir / str(first["path"])),
+            adapter_name=str(first["name"]),
+            is_trainable=False,
+        )
+        for item in adapters[1:]:
+            peft.load_adapter(
+                str(bundle_dir / str(item["path"])),
+                adapter_name=str(item["name"]),
+                is_trainable=False,
+            )
+        peft.to(self.device)
+        peft.eval()
+        section_heads: dict[str, _ActionHead] = {}
+        for item in adapters:
+            adapter_dir = bundle_dir / str(item["path"])
+            section_heads[str(item["name"])] = self._load_action_head(adapter_dir)
+
+        self._processor = processor
+        self._model = peft
+        self._section_heads = section_heads
+        self._section_bundle = True
+        self._bundle_sections = list_section_ids(manifest)
+        self._loaded_version = version
+        self._activate_section_locked(self._default_section)
+        self.last_error = None
+        _log.info(
+            "Loaded section bundle %s (sections=%s, active=%s)",
+            version,
+            ",".join(self._bundle_sections),
+            self._active_section,
+        )
 
     def load(self, version: str) -> None:
         if self._mock:
             self._loaded_version = version
             return
-        if self._loaded_version == version and self._model is not None:
-            return
-        import torch
-        from transformers import AutoModelForVision2Seq, AutoProcessor
-
-        model_dir = self._version_dir(version)
-        ensure_custom_code(model_dir)
-        self.device = self._resolve_device()
-        dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
-        _log.info("Loading OpenVLA %s on %s (%s)", version, self.device, dtype)
-        local_only = True
-        processor = AutoProcessor.from_pretrained(
-            str(model_dir),
-            trust_remote_code=True,
-            local_files_only=local_only,
-        )
-        model = AutoModelForVision2Seq.from_pretrained(
-            str(model_dir),
-            trust_remote_code=True,
-            torch_dtype=dtype,
-            low_cpu_mem_usage=True,
-            local_files_only=local_only,
-        )
-        model.to(self.device)
-        model.eval()
-        head_path = model_dir / "action_regression_head.safetensors"
-        head = None
-        if head_path.is_file():
-            hidden_size = 4096
-            head_layers = 2
-            cfg_path = model_dir / "action_regression_config.json"
-            if cfg_path.is_file():
+        with self._load_lock:
+            if self._loaded_version == version and self._model is not None:
+                return
+            model_dir = self._version_dir(version)
+            if is_section_bundle(model_dir):
                 try:
-                    raw = json.loads(cfg_path.read_text(encoding="utf-8"))
-                    hidden_size = int(raw.get("hidden_size", hidden_size))
-                    head_layers = int(raw.get("head_layers", head_layers))
-                except (OSError, ValueError, TypeError):
-                    pass
-            action_dim = _regression_action_dim(model_dir, head_path)
-            head = _ActionHead(
-                head_path,
-                action_dim=action_dim,
-                hidden_size=hidden_size,
-                head_layers=head_layers,
-            ).to(self.device)
-            _log.info(
-                "Loaded action regression head (%s, action_dim=%s, head_layers=%s)",
-                head_path.name,
-                action_dim,
-                head_layers,
-            )
-        self._processor = processor
-        self._model = model
-        self._head = head
-        self._loaded_version = version
-        self.last_error = None
+                    self._load_section_bundle(version, model_dir)
+                except Exception as exc:
+                    self._processor = None
+                    self._model = None
+                    self._head = None
+                    self._loaded_version = None
+                    self.last_error = str(exc)
+                    raise
+                return
+            import torch
+            from transformers import AutoModelForVision2Seq, AutoProcessor
+
+            ensure_custom_code(model_dir)
+            self.device = self._resolve_device()
+            dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
+            _log.info("Loading OpenVLA %s on %s (%s)", version, self.device, dtype)
+            local_only = True
+            # low_cpu_mem_usage=True leaves weights on the meta device; model.to(cuda) then
+            # fails on recent transformers (NotImplementedError: Cannot copy out of meta tensor).
+            low_cpu_mem = self.device != "cuda"
+            try:
+                processor = AutoProcessor.from_pretrained(
+                    str(model_dir),
+                    trust_remote_code=True,
+                    local_files_only=local_only,
+                )
+                model = AutoModelForVision2Seq.from_pretrained(
+                    str(model_dir),
+                    trust_remote_code=True,
+                    torch_dtype=dtype,
+                    low_cpu_mem_usage=low_cpu_mem,
+                    local_files_only=local_only,
+                )
+                model.to(self.device)
+                model.eval()
+                head_path = model_dir / "action_regression_head.safetensors"
+                head = None
+                if head_path.is_file():
+                    hidden_size = 4096
+                    head_layers = 2
+                    cfg_path = model_dir / "action_regression_config.json"
+                    if cfg_path.is_file():
+                        try:
+                            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+                            hidden_size = int(raw.get("hidden_size", hidden_size))
+                            head_layers = int(raw.get("head_layers", head_layers))
+                        except (OSError, ValueError, TypeError):
+                            pass
+                    action_dim = _regression_action_dim(model_dir, head_path)
+                    head = _ActionHead(
+                        head_path,
+                        action_dim=action_dim,
+                        hidden_size=hidden_size,
+                        head_layers=head_layers,
+                    ).to(self.device)
+                    _log.info(
+                        "Loaded action regression head (%s, action_dim=%s, head_layers=%s)",
+                        head_path.name,
+                        action_dim,
+                        head_layers,
+                    )
+                self._processor = processor
+                self._model = model
+                self._head = head
+                self._section_bundle = False
+                self._bundle_sections = []
+                self._section_heads = {}
+                self._active_section = None
+                self._loaded_version = version
+                self.last_error = None
+            except Exception as exc:
+                self._processor = None
+                self._model = None
+                self._head = None
+                self._loaded_version = None
+                self.last_error = str(exc)
+                raise
 
     def warmup(self, version: str, *, unnorm_key: str | None = None) -> None:
         self.load(version)
@@ -239,15 +404,22 @@ class OpenVLAEngine:
         *,
         version: str,
         unnorm_key: str | None = None,
+        section: str | None = None,
     ) -> OpenVLAInference:
+        use_section = (section or self._default_section).strip() or "1"
         if self._mock:
             return OpenVLAInference(
                 joint_values=[0.0] * load_action_layout().openvla_dim,
                 phase_text=None,
+                section=use_section,
             )
         self.load(version)
         assert self._model is not None and self._processor is not None
         import torch
+
+        with self._load_lock:
+            if self._section_bundle:
+                self._activate_section_locked(use_section)
 
         unnorm_key = unnorm_key or self._unnorm_key
         use_regression = self._head is not None
@@ -302,7 +474,11 @@ class OpenVLAEngine:
                     if len(values) == layout.openvla_dim
                     else None
                 )
-                return OpenVLAInference(joint_values=values, phase_text=phase)
+                return OpenVLAInference(
+                    joint_values=values,
+                    phase_text=phase,
+                    section=self._active_section if self._section_bundle else None,
+                )
 
             key = unnorm_key or self._unnorm_key
             try:
@@ -310,4 +486,8 @@ class OpenVLAEngine:
             except AssertionError:
                 actions = self._model.predict_action(**moved, unnorm_key=None, do_sample=False)
         values = [float(v) for v in actions.tolist()]
-        return OpenVLAInference(joint_values=values, phase_text=None)
+        return OpenVLAInference(
+            joint_values=values,
+            phase_text=None,
+            section=self._active_section if self._section_bundle else None,
+        )

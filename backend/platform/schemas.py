@@ -146,7 +146,7 @@ class YoloState(BaseModel):
 
 
 class PhaseMatchModel(BaseModel):
-    phase_number: int
+    phase_number: float
     phase_id: str | None = None
     description: str = ""
     pose_name: str = ""
@@ -197,6 +197,7 @@ class OpenVLAState(BaseModel):
 class OpenVLAInferRequest(BaseModel):
     instruction: str | None = None
     phase_profile: str | None = None
+    section: str | None = None
 
 
 class OpenVLAProfileMetricsRequest(BaseModel):
@@ -230,10 +231,29 @@ class OpenVLAInferResponse(BaseModel):
     openvla: OpenVLAState
 
 
+class OpenVLAModelEntry(BaseModel):
+    id: str
+    bundle_format: str | None = None
+    sections: list[str] = Field(default_factory=list)
+
+
 class OpenVLAModelsResponse(BaseModel):
     latest_version: str | None = None
     model_root: str
     versions: list[str] = Field(default_factory=list)
+    models: list[OpenVLAModelEntry] = Field(default_factory=list)
+    default_section: str = "1"
+    active_section: str | None = None
+
+
+class OpenVLASetSectionRequest(BaseModel):
+    section: str = Field(..., min_length=1)
+
+
+class OpenVLASetSectionResponse(BaseModel):
+    ok: bool
+    active_section: str
+    model_version: str | None = None
 
 
 class LerobotState(BaseModel):

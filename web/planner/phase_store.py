@@ -52,17 +52,18 @@ class PhaseStore:
         return data if isinstance(data, dict) else {}
 
     @staticmethod
-    def _phase_number(item: Any, index: int) -> float:
-        fallback = float(index + 1)
+    def _phase_number(item: Any, index: int) -> float | None:
         if not isinstance(item, dict):
-            return round(fallback, 1)
+            return float(index + 1)
+        if "number" in item and item["number"] is None:
+            return None
         raw = item.get("number")
         if raw is None or (isinstance(raw, str) and not raw.strip()):
-            return round(fallback, 1)
+            return None
         try:
             return round(float(raw), 1)
         except (TypeError, ValueError):
-            return round(fallback, 1)
+            return None
 
     @staticmethod
     def _clean_phase_rows(phases: list[Any]) -> list[dict[str, Any]]:
@@ -72,13 +73,22 @@ class PhaseStore:
                 continue
             row: dict[str, Any] = {
                 "id": str(item.get("id") or f"phase-{index}"),
-                "number": PhaseStore._phase_number(item, index),
                 "description": str(item.get("description") or ""),
                 "pose_name": str(item.get("pose_name") or ""),
             }
+            phase_number = PhaseStore._phase_number(item, index)
+            if phase_number is not None:
+                row["number"] = phase_number
+            else:
+                row["number"] = None
             pose_file = str(item.get("pose_file") or "").strip()
             if pose_file:
                 row["pose_file"] = pose_file
+            if row.get("number") is None and item.get("after_phase") is not None:
+                try:
+                    row["after_phase"] = int(round(float(item["after_phase"])))
+                except (TypeError, ValueError):
+                    pass
             cleaned.append(row)
         return cleaned
 
@@ -166,10 +176,17 @@ class PhaseStore:
             for row in normalized["phases"]:
                 phase_row: dict[str, Any] = {
                     "id": row["id"],
-                    "number": row["number"],
                     "description": row["description"],
                     "pose_name": row["pose_name"],
                 }
+                if row.get("number") is not None:
+                    phase_row["number"] = row["number"]
+                after_phase = row.get("after_phase")
+                if after_phase is not None:
+                    try:
+                        phase_row["after_phase"] = int(round(float(after_phase)))
+                    except (TypeError, ValueError):
+                        pass
                 pose_file = str(row.get("pose_file") or "").strip()
                 if pose_file:
                     phase_row["pose_file"] = pose_file

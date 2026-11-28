@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -61,6 +62,7 @@ class Settings:
     poses_file: Path
     openvla_root: Path | None
     openvla_preload_version: str
+    openvla_section: str
     openvla_device: str
     openvla_enabled: bool
     openvla_warmup: bool
@@ -94,6 +96,7 @@ class Settings:
             poses_file=poses_file,
             openvla_root=Path(openvla_raw).expanduser() if openvla_raw else None,
             openvla_preload_version=os.environ.get("OPENVLA_PRELOAD", "").strip(),
+            openvla_section=os.environ.get("OPENVLA_SECTION", "1").strip() or "1",
             openvla_device=os.environ.get("OPENVLA_DEVICE", "cuda").strip() or "cuda",
             openvla_enabled=_env_bool("OPENVLA_ENABLED", True),
             openvla_warmup=_env_bool("OPENVLA_WARMUP", False),
@@ -112,14 +115,39 @@ class Settings:
         )
 
     def list_model_versions(self) -> list[dict[str, str]]:
+        from web.openvla.openvla_section_bundle import (
+            is_section_bundle,
+            list_section_ids,
+            read_sections_manifest,
+        )
+
         root = self.openvla_root
         if root is None or not root.is_dir():
             return []
         found: list[dict[str, str]] = []
         for child in (p for p in root.iterdir() if p.is_dir()):
             model_dir = child / "model"
-            if (model_dir / "config.json").is_file():
-                found.append({"id": child.name, "path": str(model_dir)})
+            if not (model_dir / "config.json").is_file() and not is_section_bundle(
+                model_dir
+            ):
+                continue
+            bundle_format = None
+            sections: list[str] = []
+            if is_section_bundle(model_dir):
+                try:
+                    manifest = read_sections_manifest(model_dir)
+                    bundle_format = manifest.get("format")
+                    sections = list_section_ids(manifest)
+                except (OSError, ValueError, json.JSONDecodeError):
+                    bundle_format = "openvla-section-bundle"
+            found.append(
+                {
+                    "id": child.name,
+                    "path": str(model_dir),
+                    "bundle_format": bundle_format,
+                    "sections": sections,
+                }
+            )
         found.sort(key=lambda item: _openvla_version_sort_key(item["id"]))
         return found
 

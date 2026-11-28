@@ -79,7 +79,10 @@ from .platform.schemas import (
     OpenVLAProfileMetricsResponse,
     OpenVLAInstructionEntry,
     OpenVLAInstructionHistoryResponse,
+    OpenVLAModelEntry,
     OpenVLAModelsResponse,
+    OpenVLASetSectionRequest,
+    OpenVLASetSectionResponse,
     OpenVLAState,
     PhaseMatchModel,
     PlannerCheckModel,
@@ -103,8 +106,10 @@ from .platform.model_config_dir import (
     bootstrap_model_config_layout,
     openvla_phases_file,
     task_policy_rules_file,
+    continuous_tasks_file,
 )
 from .yolo.yolo_targets_store import (
+    merge_target_patches,
     migrate_yolo_settings_to_config,
     read_yolo_settings,
     write_yolo_targets,
@@ -255,6 +260,10 @@ def create_app(
 
     task_rules_store = TaskPolicyRulesStore(task_policy_rules_file(create_dir=True))
     task_rules_store.ensure_file()
+    from web.planner.continuous_task_store import ContinuousTaskStore
+
+    continuous_task_store = ContinuousTaskStore(continuous_tasks_file(create_dir=True))
+    continuous_task_store.ensure_file()
     pose_catalog = PoseCatalog(settings.poses_file)
 
     cfg_path = resolve_config_path()
@@ -380,20 +389,21 @@ def create_app(
             topics_path=settings.topics_yaml,
             mapping_path=settings.mapping_yaml,
         )
-        from web.camera.studio_preview import resolve_studio_raw_preview
-
-        studio_raw_preview = resolve_studio_raw_preview(camera)
-        state["studio_raw_preview"] = studio_raw_preview
+        state["studio_raw_preview"] = False
         ros = build_ros_runtime(settings.mock)
 
         openvla = OpenVLAEngine(
-            settings.openvla_root if settings.openvla_enabled else None,
+            settings.openvla_root if not settings.mock else None,
             default_unnorm_key=settings.default_unnorm_key,
             mock=settings.mock,
             device_preference=settings.openvla_device,
+            default_section=settings.openvla_section,
         )
         state["openvla"] = openvla
-        if settings.openvla_enabled:
+        if settings.mock:
+            state["openvla_load_status"] = "ready"
+            state["openvla_load_error"] = None
+        else:
             start_openvla_load(
                 engine=openvla,
                 settings=settings,
@@ -404,9 +414,6 @@ def create_app(
                 warmup=settings.openvla_warmup,
                 unnorm_key=settings.default_unnorm_key,
             )
-        else:
-            state["openvla_load_status"] = "disabled"
-            state["openvla_load_error"] = None
         lerobot_synthetic = settings.mock
         default_lerobot_state = (
             Path("/tmp/oap_lerobot_live.json")
@@ -443,7 +450,7 @@ def create_app(
                     config_path=config_path,
                 )
                 _refresh_yolo_tag_conditions_from_disk()
-            if settings.yolo_enabled and head_id and not studio_raw_preview:
+            if settings.yolo_enabled and head_id and not bool(state.get("studio_raw_preview")):
                 yolo = YoloDetectionService(
                     camera,
                     model_path=settings.yolo_model_path,
@@ -583,8 +590,6 @@ def create_app(
         return jpeg, 0
 
     def _yolo_jpeg(camera_id: str) -> tuple[bytes | None, int]:
-        if state.get("studio_raw_preview"):
-            return _raw_jpeg(camera_id)
         detector = state.get("yolo")
         if isinstance(detector, YoloDetectionService):
             detected = detector.latest(camera_id)
@@ -683,10 +688,31 @@ def create_app(
             for class_id, name in sorted(names.items())
         ]
 
-    def _yolo_target_models(yolo_svc: YoloDetectionService | None) -> list[YoloClassTargetModel]:
-        if not isinstance(yolo_svc, YoloDetectionService):
+    def _yolo_target_models(
+        model_path: Path | None,
+        yolo_svc: YoloDetectionService | None,
+    ) -> list[YoloClassTargetModel]:
+        if isinstance(yolo_svc, YoloDetectionService):
+            return [YoloClassTargetModel(**row) for row in yolo_svc.targets_snapshot()]
+        classes = _yolo_class_models(model_path)
+        if not classes:
             return []
-        return [YoloClassTargetModel(**row) for row in yolo_svc.targets_snapshot()]
+        oap_cfg = state.get("oap_config_path")
+        config_path = oap_cfg if isinstance(oap_cfg, Path) else None
+        default_conf, patches = read_yolo_settings(model_path, config_path=config_path)
+        default_th = float(
+            default_conf if default_conf is not None else settings.yolo_confidence
+        )
+        by_id = {int(p["class_id"]): p for p in patches if p.get("class_id") is not None}
+        return [
+            YoloClassTargetModel(
+                class_id=cls.class_id,
+                name=str(by_id.get(cls.class_id, {}).get("name") or cls.name),
+                enabled=bool(by_id.get(cls.class_id, {}).get("enabled", True)),
+                threshold=float(by_id.get(cls.class_id, {}).get("threshold", default_th)),
+            )
+            for cls in classes
+        ]
 
     def _yolo_config_response(
         *,
@@ -712,7 +738,10 @@ def create_app(
             model_path=str(model_path) if model_path else "",
             confidence=confidence,
             classes=_yolo_class_models(model_path),
-            targets=_yolo_target_models(yolo_svc if isinstance(yolo_svc, YoloDetectionService) else None),
+            targets=_yolo_target_models(
+                model_path,
+                yolo_svc if isinstance(yolo_svc, YoloDetectionService) else None,
+            ),
             tag_conditions=[YoloTagConditionModel(**row) for row in tag_rows],
             ready=ready,
             error=error,
@@ -737,13 +766,41 @@ def create_app(
     @app.put("/api/yolo/targets", response_model=YoloConfigResponse)
     def yolo_set_targets(body: YoloTargetsRequest) -> YoloConfigResponse:
         yolo_svc = state.get("yolo")
-        if not isinstance(yolo_svc, YoloDetectionService):
-            raise HTTPException(status_code=503, detail="YOLO service unavailable")
-        try:
-            yolo_svc.apply_targets([row.model_dump() for row in body.targets])
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        _persist_yolo_targets()
+        patches = [row.model_dump() for row in body.targets]
+        if isinstance(yolo_svc, YoloDetectionService):
+            try:
+                yolo_svc.apply_targets(patches)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            _persist_yolo_targets()
+            return _yolo_config_response()
+
+        targets_path = _yolo_targets_write_path()
+        if targets_path is None:
+            raise HTTPException(status_code=503, detail="YOLO settings path unavailable")
+        model_path = settings.yolo_model_path
+        oap_cfg = state.get("oap_config_path")
+        config_path = oap_cfg if isinstance(oap_cfg, Path) else None
+        default_conf, existing = read_yolo_settings(model_path, config_path=config_path)
+        classes = _yolo_class_models(model_path)
+        if not classes:
+            raise HTTPException(status_code=503, detail="YOLO classes unavailable")
+        default_th = float(
+            default_conf if default_conf is not None else settings.yolo_confidence
+        )
+        merged = merge_target_patches(
+            [(c.class_id, c.name) for c in classes],
+            existing,
+            patches,
+            default_confidence=default_th,
+        )
+        write_yolo_targets(
+            targets_path,
+            model_path=str(model_path or ""),
+            default_confidence=default_th,
+            targets=merged,
+            tag_conditions=_yolo_tag_conditions_snapshot(),
+        )
         return _yolo_config_response()
 
     @app.put("/api/yolo/tag-conditions", response_model=YoloConfigResponse)
@@ -781,6 +838,9 @@ def create_app(
         if isinstance(yolo_svc, YoloDetectionService) and head_id:
             yolo_frame = yolo_svc.latest(head_id)
         tag_rows = _yolo_tag_conditions_snapshot()
+        if not tag_rows:
+            _refresh_yolo_tag_conditions_from_disk()
+            tag_rows = _yolo_tag_conditions_snapshot()
         tag_models = [YoloTagConditionModel(**row) for row in tag_rows]
         det_dicts = [
             {
@@ -792,16 +852,20 @@ def create_app(
             for d in (yolo_frame.detections if yolo_frame else ())
         ]
         active_tags = evaluate_yolo_tag_conditions(det_dicts, tag_rows)
+        yolo_model_path = (
+            yolo_svc.model_path
+            if isinstance(yolo_svc, YoloDetectionService)
+            else settings.yolo_model_path
+        )
         yolo_state = YoloState(
             frame_id=yolo_frame.frame_id if yolo_frame else None,
             inference_ms=yolo_frame.inference_ms if yolo_frame else None,
             detections=[DetectionModel(**row) for row in det_dicts],
-            classes=_yolo_class_models(
-                yolo_svc.model_path
-                if isinstance(yolo_svc, YoloDetectionService)
-                else settings.yolo_model_path
+            classes=_yolo_class_models(yolo_model_path),
+            targets=_yolo_target_models(
+                yolo_model_path,
+                yolo_svc if isinstance(yolo_svc, YoloDetectionService) else None,
             ),
-            targets=_yolo_target_models(yolo_svc if isinstance(yolo_svc, YoloDetectionService) else None),
             tag_conditions=tag_models,
             active_tags=active_tags,
             confidence_threshold=(
@@ -890,12 +954,39 @@ def create_app(
 
     @app.get("/api/openvla/models", response_model=OpenVLAModelsResponse)
     def openvla_models() -> OpenVLAModelsResponse:
-        versions = [m["id"] for m in settings.list_model_versions()]
+        entries = settings.list_model_versions()
+        versions = [m["id"] for m in entries]
         latest = resolve_latest_model_version(settings)
+        engine = state.get("openvla")
+        active = getattr(engine, "active_section", None)
+        models = [
+            OpenVLAModelEntry(
+                id=m["id"],
+                bundle_format=m.get("bundle_format"),
+                sections=list(m.get("sections") or []),
+            )
+            for m in entries
+        ]
         return OpenVLAModelsResponse(
             latest_version=latest,
             model_root=str(settings.openvla_root),
             versions=versions,
+            models=models,
+            default_section=settings.openvla_section,
+            active_section=active,
+        )
+
+    @app.post("/api/openvla/section", response_model=OpenVLASetSectionResponse)
+    def openvla_set_section(body: OpenVLASetSectionRequest) -> OpenVLASetSectionResponse:
+        engine = _openvla_engine()
+        try:
+            engine.set_active_section(body.section.strip())
+        except (KeyError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return OpenVLASetSectionResponse(
+            ok=True,
+            active_section=engine.active_section or body.section.strip(),
+            model_version=engine.loaded_version,
         )
 
     @app.get(
@@ -1011,7 +1102,7 @@ def create_app(
         if not instruction:
             raise HTTPException(status_code=400, detail="Instruction is empty")
         phase_profile = _resolve_openvla_phase_profile(body.phase_profile)
-
+        section = (body.section or settings.openvla_section).strip() or "1"
         engine = _openvla_engine()
         if use_real and not engine.ready:
             raise HTTPException(status_code=503, detail="OpenVLA engine is not ready")
@@ -1026,6 +1117,7 @@ def create_app(
                     model_version=model_version,
                     unnorm_key=settings.default_unnorm_key,
                     instruction=instruction,
+                    section=section,
                     get_current_joints=_current_joints,
                     joint_names=list(ALL_MODEL_JOINTS),
                     phases=lambda: phase_store.phases_for(phase_profile),
@@ -1102,6 +1194,7 @@ def create_app(
         state=state,
         phase_store=phase_store,
         task_rules_store=task_rules_store,
+        continuous_task_store=continuous_task_store,
         pose_catalog=pose_catalog,
         current_joints=_current_joints,
         ros=_ros_runtime,

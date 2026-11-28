@@ -15,9 +15,11 @@ _OPENVLA_PHASES = "openvla/phases.json"
 _OPENVLA_INSTRUCTIONS = "openvla/instruction_history.json"
 _LEROBOT_DIR = "lerobot"
 _LEROBOT_HAND_MAPPINGS = "lerobot/hand_mappings.json"
+_LEROBOT_TAG_MAPPINGS = "lerobot/policy_tag_mappings.json"
 _LEROBOT_ACTIVE_POLICY = "lerobot/active_policy.json"
 _PLANNER_DIR = "planner"
 _TASK_POLICY_RULES = "planner/task_policy_rules.json"
+_CONTINUOUS_TASKS = "planner/continuous_tasks.json"
 
 # legacy flat names (pre subfolder layout)
 _LEGACY_FLAT_INSTRUCTIONS = "openvla_instruction_history.json"
@@ -63,6 +65,12 @@ def lerobot_hand_mappings_file(*, create_dir: bool = False) -> Path:
     return model_config_dir() / _LEROBOT_HAND_MAPPINGS
 
 
+def lerobot_policy_tag_mappings_file(*, create_dir: bool = False) -> Path:
+    if create_dir:
+        (model_config_dir(create=True) / _LEROBOT_DIR).mkdir(parents=True, exist_ok=True)
+    return model_config_dir() / _LEROBOT_TAG_MAPPINGS
+
+
 def lerobot_active_policy_file(*, create_dir: bool = False) -> Path:
     if create_dir:
         (model_config_dir(create=True) / _LEROBOT_DIR).mkdir(parents=True, exist_ok=True)
@@ -73,6 +81,12 @@ def task_policy_rules_file(*, create_dir: bool = False) -> Path:
     if create_dir:
         (model_config_dir(create=True) / _PLANNER_DIR).mkdir(parents=True, exist_ok=True)
     return model_config_dir() / _TASK_POLICY_RULES
+
+
+def continuous_tasks_file(*, create_dir: bool = False) -> Path:
+    if create_dir:
+        (model_config_dir(create=True) / _PLANNER_DIR).mkdir(parents=True, exist_ok=True)
+    return model_config_dir() / _CONTINUOUS_TASKS
 
 
 def migrate_file_if_missing(dest: Path, *legacy_sources: Path) -> None:
@@ -121,6 +135,11 @@ def bootstrap_model_config_layout(
     migrate_file_if_missing(
         lerobot_hand_mappings_file(),
         root / "data" / "lerobot_hand_mappings.json",
+    )
+
+    migrate_file_if_missing(
+        lerobot_policy_tag_mappings_file(),
+        root / "data" / "lerobot_policy_tag_mappings.json",
     )
 
     migrate_file_if_missing(

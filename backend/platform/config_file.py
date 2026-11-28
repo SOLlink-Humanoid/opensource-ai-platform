@@ -125,6 +125,7 @@ def apply_config_file(path: Path | None = None) -> tuple[str | None, Path | None
         _setdefault("OAP_OPENVLA_INTERVAL_SEC", str(interval))
     if openvla.get("warmup") is not None:
         _setdefault("OPENVLA_WARMUP", "1" if openvla.get("warmup") else "0")
+    _setdefault("OPENVLA_SECTION", openvla.get("section"))
     if openvla.get("live") is not None:
         _setdefault("OAP_OPENVLA_LIVE", "1" if openvla.get("live") else "0")
     if openvla.get("enabled") is not None:
@@ -203,6 +204,11 @@ def apply_config_file(path: Path | None = None) -> tuple[str | None, Path | None
         )
     if studio.get("data_logger_url"):
         _setdefault("OAP_DATA_LOGGER_URL", str(studio["data_logger_url"]))
+
+    if mode == "robot":
+        os.environ["OAP_CAMERA_STREAM_AUTO"] = "0"
+        os.environ["OAP_CAMERA_STREAM_FORCE_GDK"] = "1"
+        os.environ["OAP_STUDIO_RAW_PREVIEW"] = "0"
 
     if isinstance(robot, dict):
         if robot.get("openvla_device"):

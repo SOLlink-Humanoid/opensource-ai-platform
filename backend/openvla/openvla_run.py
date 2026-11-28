@@ -39,6 +39,7 @@ def run_openvla_on_snapshot(
     model_version: str,
     unnorm_key: str,
     instruction: str,
+    section: str | None = None,
     get_current_joints: Callable[[], dict[str, float]],
     joint_names: list[str],
     phases: Callable[[], list[dict[str, Any]]],
@@ -53,6 +54,7 @@ def run_openvla_on_snapshot(
         instruction,
         version=model_version,
         unnorm_key=unnorm_key,
+        section=section,
     )
     infer_ms = (time.perf_counter() - started) * 1000.0
 

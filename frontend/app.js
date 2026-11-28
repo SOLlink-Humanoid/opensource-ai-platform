@@ -423,6 +423,7 @@ function bindYoloTargetBoard() {
 const OPENVLA_MAX_PROFILE_TAGS = 5;
 const OPENVLA_INFERENCE_PROFILE_KEY = "oap-openvla-inference-profile";
 const OPENVLA_INFERENCE_AUTO_TAG_KEY = "oap-openvla-inference-auto-tag";
+const OPENVLA_SECTION_KEY = "oap-openvla-section";
 
 let openvlaPhases = [];
 /** @type {Record<string, { phases: { id: string, description: string, pose_name: string, pose_file: string }[], tags: string[], hand_pose_file: string }>} */
@@ -430,6 +431,10 @@ let openvlaPhaseProfiles = {};
 let openvlaActivePhaseProfile = "기본";
 let openvlaInferenceProfile = "";
 let openvlaInferenceAutoTag = true;
+let openvlaSectionIds = [];
+let openvlaSection = "";
+let openvlaServerSection = "";
+let openvlaSectionSyncPending = false;
 /** @type {string[]} */
 let openvlaProfileTags = [];
 let openvlaProfileHandPoseFile = "";
@@ -901,6 +906,93 @@ function bindOpenvlaInferenceProfileSelect() {
     touchPlannerPanel();
     void refreshOpenvlaInferenceMetrics();
   });
+}
+
+function openvlaSectionValue() {
+  const select = document.getElementById("openvla-section");
+  if (select instanceof HTMLSelectElement && select.value) return select.value;
+  return openvlaSection;
+}
+
+function renderOpenvlaSectionSelect() {
+  const field = document.getElementById("openvla-section-field");
+  const select = document.getElementById("openvla-section");
+  if (!(select instanceof HTMLSelectElement)) return;
+  if (!openvlaSectionIds.length) {
+    if (field instanceof HTMLElement) field.hidden = true;
+    select.innerHTML = "";
+    return;
+  }
+  if (field instanceof HTMLElement) field.hidden = false;
+  const preferred = openvlaSection || localStorage.getItem(OPENVLA_SECTION_KEY) || "";
+  const selected = openvlaSectionIds.includes(preferred)
+    ? preferred
+    : openvlaSectionIds[0];
+  openvlaSection = selected;
+  select.innerHTML = "";
+  for (const id of openvlaSectionIds) {
+    const opt = document.createElement("option");
+    opt.value = id;
+    opt.textContent = `Section ${id}`;
+    opt.selected = id === selected;
+    select.appendChild(opt);
+  }
+}
+
+async function applyOpenvlaSection(section) {
+  const id = String(section || "").trim();
+  if (!id || !openvlaSectionIds.includes(id)) return;
+  openvlaSection = id;
+  localStorage.setItem(OPENVLA_SECTION_KEY, id);
+  const select = document.getElementById("openvla-section");
+  if (select instanceof HTMLSelectElement && select.value !== id) {
+    select.value = id;
+  }
+  if (!openvlaEngineReady) {
+    openvlaSectionSyncPending = id !== openvlaServerSection;
+    return;
+  }
+  if (id === openvlaServerSection) return;
+  try {
+    const data = await apiPost("/api/openvla/section", { section: id });
+    openvlaServerSection = String(data.active_section || id);
+    openvlaSectionSyncPending = false;
+  } catch (err) {
+    console.warn("openvla section", err);
+  }
+}
+
+function bindOpenvlaSectionSelect() {
+  const select = document.getElementById("openvla-section");
+  if (!(select instanceof HTMLSelectElement) || select.dataset.bound === "1") return;
+  select.dataset.bound = "1";
+  select.addEventListener("change", () => {
+    void applyOpenvlaSection(select.value);
+  });
+}
+
+async function loadOpenvlaSections() {
+  try {
+    const data = await api("/api/openvla/models");
+    const latest = data.latest_version;
+    const model = (data.models || []).find((row) => row.id === latest);
+    openvlaSectionIds = Array.isArray(model?.sections)
+      ? model.sections.map((id) => String(id))
+      : [];
+    openvlaServerSection = String(data.active_section || data.default_section || "");
+    if (!openvlaSection) {
+      const saved = localStorage.getItem(OPENVLA_SECTION_KEY) || "";
+      openvlaSection = openvlaSectionIds.includes(saved)
+        ? saved
+        : openvlaServerSection;
+    }
+    renderOpenvlaSectionSelect();
+    if (openvlaSection && openvlaSection !== openvlaServerSection) {
+      await applyOpenvlaSection(openvlaSection);
+    }
+  } catch (err) {
+    console.warn("openvla sections", err);
+  }
 }
 
 function bindOpenvlaInferenceAutoTag() {
@@ -1854,6 +1946,14 @@ function syncOpenvlaInferenceGate(ov) {
   if (instructionInput instanceof HTMLInputElement) {
     instructionInput.disabled = !ready || openvlaBusy;
   }
+  const sectionSelect = document.getElementById("openvla-section");
+  if (sectionSelect instanceof HTMLSelectElement) {
+    sectionSelect.disabled = !ready || openvlaBusy || !openvlaSectionIds.length;
+  }
+  if (ready && openvlaSectionSyncPending && openvlaSection) {
+    openvlaSectionSyncPending = false;
+    void applyOpenvlaSection(openvlaSection);
+  }
   const plannerCommand = document.getElementById("planner-task-command");
   if (plannerCommand instanceof HTMLInputElement) {
     plannerCommand.disabled = !ready || openvlaBusy;
@@ -2472,9 +2572,11 @@ async function runOpenvlaInferCore() {
   openvlaBusy = true;
   try {
     ensureOpenvlaInferenceProfile();
+    const section = openvlaSectionValue();
     const result = await apiPost("/api/openvla/infer", {
       instruction,
       phase_profile: openvlaInferenceProfile || undefined,
+      ...(section ? { section } : {}),
     });
     await loadOpenvlaInstructionHistory();
     openvlaPinned = result.openvla;
@@ -2518,6 +2620,10 @@ async function runOpenvlaInference() {
   }
   if (instructionInput instanceof HTMLInputElement) {
     instructionInput.disabled = true;
+  }
+  const sectionSelect = document.getElementById("openvla-section");
+  if (sectionSelect instanceof HTMLSelectElement) {
+    sectionSelect.disabled = true;
   }
   const rawEl = document.getElementById("openvla-action");
   if (rawEl) rawEl.textContent = "…";
@@ -2788,6 +2894,8 @@ async function bootstrap() {
     bindOpenvlaPhaseHandSelect();
     initPanelColSplitResizes();
     bindOpenvlaInstructionCombo();
+    bindOpenvlaSectionSelect();
+    loadOpenvlaSections();
     bindLinkedInstructionSync();
     bindOpenvlaMotionControls();
     loadYoloConfig();

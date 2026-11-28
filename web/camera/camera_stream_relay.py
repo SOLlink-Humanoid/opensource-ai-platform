@@ -82,7 +82,7 @@ def resolve_camera_stream_relay(
     """OAP camera ids to pull from camera_stream when the server is up."""
     if _env_bool("OAP_CAMERA_STREAM_FORCE_GDK", False):
         return None
-    if not _env_bool("OAP_CAMERA_STREAM_AUTO", True):
+    if not _env_bool("OAP_CAMERA_STREAM_AUTO", False):
         return None
     available = probe_camera_stream(base_url)
     if not available:

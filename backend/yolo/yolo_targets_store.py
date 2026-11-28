@@ -192,6 +192,51 @@ def read_yolo_target_patches(
     return patches
 
 
+def merge_target_patches(
+    classes: list[tuple[int, str]],
+    existing_patches: list[dict[str, Any]],
+    updates: list[dict[str, Any]],
+    *,
+    default_confidence: float,
+) -> list[dict[str, Any]]:
+    """Merge per-class target updates with saved patches and the model class list."""
+    by_id: dict[int, dict[str, Any]] = {}
+    for row in existing_patches:
+        try:
+            class_id = int(row["class_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        by_id[class_id] = dict(row)
+    for row in updates:
+        try:
+            class_id = int(row["class_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        patch = by_id.setdefault(class_id, {"class_id": class_id})
+        if "enabled" in row and row["enabled"] is not None:
+            patch["enabled"] = bool(row["enabled"])
+        threshold = row.get("threshold")
+        if threshold is not None:
+            try:
+                patch["threshold"] = float(threshold)
+            except (TypeError, ValueError):
+                pass
+
+    name_by_id = dict(classes)
+    rows: list[dict[str, Any]] = []
+    for class_id in sorted(name_by_id):
+        patch = by_id.get(class_id, {})
+        rows.append(
+            {
+                "class_id": class_id,
+                "name": str(patch.get("name") or name_by_id[class_id]),
+                "enabled": bool(patch.get("enabled", True)),
+                "threshold": float(patch.get("threshold", default_confidence)),
+            }
+        )
+    return rows
+
+
 def write_yolo_targets(
     path: Path,
     *,

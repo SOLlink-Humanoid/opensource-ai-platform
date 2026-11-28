@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 class PhaseModel(BaseModel):
     id: str
-    number: float
+    number: float | None = None
     description: str = ""
     pose_name: str = ""
     error_sum: float | None = None
@@ -55,6 +55,7 @@ class PhasesResponse(BaseModel):
 class PhaseEntryInput(BaseModel):
     id: str | None = None
     number: float | None = None
+    after_phase: int | None = None
     description: str = ""
     pose_name: str = ""
     pose_file: str = ""
@@ -68,6 +69,12 @@ class SavePhasesRequest(BaseModel):
 
 class ApplyCommandRequest(BaseModel):
     target_joints: dict[str, float]
+    speed: float = Field(0.05, ge=0.01, le=2.0)
+
+
+class MovePartialWaistRequest(BaseModel):
+    partial_file: str = ""
+    pose_name: str = ""
     speed: float = Field(0.05, ge=0.01, le=2.0)
 
 
@@ -89,13 +96,54 @@ class StopMotionResponse(BaseModel):
     motion_ms: float | None = None
 
 
+class PartialWaistPoseInfo(BaseModel):
+    name: str
+    folder: str = ""
+
+
+class PartialWaistFileGroup(BaseModel):
+    file: str
+    poses: list[PartialWaistPoseInfo] = Field(default_factory=list)
+
+
+class PartialWaistPosesResponse(BaseModel):
+    directory: str
+    files: list[PartialWaistFileGroup] = Field(default_factory=list)
+
+
+class WaistJointsResponse(BaseModel):
+    joints: dict[str, float] = Field(default_factory=dict)
+
+
+class TaskActionStep(BaseModel):
+    id: str
+    kind: str = ""
+    policy_id: str = ""
+    waist_mode: str = ""
+    waist_partial_file: str = ""
+    waist_pose_name: str = ""
+    waist_speed: float = Field(0.05, ge=0.01, le=2.0)
+
+
 class TaskPolicyRule(BaseModel):
     id: str
+    name: str = ""
     openvla_profile: str = ""
     openvla_phase_id: str = ""
+    yolo_tag: str = ""
     yolo_label: str = ""
     yolo_min_count: int = Field(1, ge=0, le=99)
+    end_openvla_profile: str = ""
+    end_openvla_phase_id: str = ""
+    end_yolo_tag: str = ""
+    end_yolo_label: str = ""
+    end_yolo_min_count: int = Field(1, ge=0, le=99)
+    actions: list[TaskActionStep] = Field(default_factory=list)
     policy_id: str = ""
+    waist_mode: str = ""
+    waist_partial_file: str = ""
+    waist_pose_name: str = ""
+    waist_speed: float = Field(0.05, ge=0.01, le=2.0)
 
 
 class TaskPolicyRulesResponse(BaseModel):
@@ -105,6 +153,33 @@ class TaskPolicyRulesResponse(BaseModel):
 
 class SaveTaskPolicyRulesRequest(BaseModel):
     rules: list[TaskPolicyRule] = Field(default_factory=list)
+
+
+class ContinuousTaskStep(BaseModel):
+    id: str
+    kind: str = ""
+    policy_id: str = ""
+    waist_partial_file: str = ""
+    waist_pose_name: str = ""
+    waist_speed: float = Field(0.05, ge=0.01, le=2.0)
+
+
+class ContinuousTaskProfile(BaseModel):
+    id: str
+    name: str = ""
+    phase_profile: str = ""
+    steps: list[ContinuousTaskStep] = Field(default_factory=list)
+
+
+class ContinuousTasksResponse(BaseModel):
+    file: str
+    active_profile_id: str = ""
+    profiles: list[ContinuousTaskProfile] = Field(default_factory=list)
+
+
+class SaveContinuousTasksRequest(BaseModel):
+    active_profile_id: str = ""
+    profiles: list[ContinuousTaskProfile] = Field(default_factory=list)
 
 
 class LerobotChunkCheckRequest(BaseModel):

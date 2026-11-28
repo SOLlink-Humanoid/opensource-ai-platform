@@ -46,20 +46,50 @@ def phase_text_from_action_tail(
     return str(int(round(tail)))
 
 
-def _phase_index_from_text(phase_text: str | None, phase_count: int) -> int | None:
+def _is_integer_phase(phase: dict[str, Any]) -> bool:
+    raw = phase.get("number")
+    if raw is None:
+        return False
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return False
+    return abs(value - round(value)) < 0.001
+
+
+def _phase_index_from_text(
+    phase_text: str | None,
+    phase_count: int,
+    phases: list[dict[str, Any]] | None = None,
+) -> int | None:
     text = sanitize_g2_phase_text(phase_text)
     if text is None:
         return None
     try:
-        return _phase_index_from_integer_label(float(text), phase_count)
+        return _phase_index_from_integer_label(float(text), phase_count, phases)
     except (TypeError, ValueError):
         return None
 
 
-def _phase_index_from_integer_label(label: float, phase_count: int) -> int | None:
+def _phase_index_from_integer_label(
+    label: float,
+    phase_count: int,
+    phases: list[dict[str, Any]] | None = None,
+) -> int | None:
     """Map human / decoded phase number (1, 2, 3, …) to phases[] index."""
     rounded = int(round(float(label)))
     if abs(label) >= 64:
+        return None
+    if phases:
+        if rounded < 1:
+            return None
+        ordinal = 0
+        for index, phase in enumerate(phases):
+            if not _is_integer_phase(phase):
+                continue
+            ordinal += 1
+            if ordinal == rounded:
+                return index
         return None
     if 1 <= rounded <= phase_count:
         return rounded - 1
@@ -68,10 +98,14 @@ def _phase_index_from_integer_label(label: float, phase_count: int) -> int | Non
     return None
 
 
-def _phase_index_from_model_scalar(raw_tail: float, phase_count: int) -> int | None:
+def _phase_index_from_model_scalar(
+    raw_tail: float,
+    phase_count: int,
+    phases: list[dict[str, Any]] | None = None,
+) -> int | None:
     """Map raw model regression tail (label/10) to phases[] index."""
     scaled = scale_openvla_phase_tail(raw_tail)
-    return _phase_index_from_integer_label(scaled, phase_count)
+    return _phase_index_from_integer_label(scaled, phase_count, phases)
 
 
 def _phase_label_from_integer_label(label: float) -> str | None:
@@ -256,19 +290,21 @@ def parse_openvla_action(
     phase_index: int | None = None
     if phase_value is not None:
         phase_label = _phase_label_from_model_scalar(phase_value)
-        phase_index = _phase_index_from_model_scalar(phase_value, len(phases))
+        phase_index = _phase_index_from_model_scalar(
+            phase_value, len(phases), phases
+        )
     elif phase_from_tail is not None and numbers:
         tail = float(numbers[-1])
         phase_label = _phase_label_from_model_scalar(tail)
-        phase_index = _phase_index_from_model_scalar(tail, len(phases))
+        phase_index = _phase_index_from_model_scalar(tail, len(phases), phases)
     else:
         text = sanitize_g2_phase_text(phase_text) or sanitize_g2_phase_text(extra_text)
         phase_label = text
-        phase_index = _phase_index_from_text(text, len(phases))
+        phase_index = _phase_index_from_text(text, len(phases), phases)
         if phase_index is None and text is not None:
             try:
                 phase_index = _phase_index_from_integer_label(
-                    float(text), len(phases)
+                    float(text), len(phases), phases
                 )
             except (TypeError, ValueError):
                 pass
@@ -284,18 +320,35 @@ def resolve_predicted_phase(
     text = sanitize_g2_phase_text(phase_text)
     index = phase_index
     if index is None:
-        index = _phase_index_from_text(text, len(phases))
+        index = _phase_index_from_text(text, len(phases), phases)
     if index is None and not text:
         return None
     phase = phases[index] if index is not None and 0 <= index < len(phases) else None
     display_number = None
     if phase is not None:
-        try:
-            display_number = round(float(phase.get("number", (index or 0) + 1)), 1)
-        except (TypeError, ValueError):
-            display_number = (index + 1) if index is not None else None
+        raw_num = phase.get("number")
+        if raw_num is not None:
+            try:
+                display_number = round(float(raw_num), 1)
+            except (TypeError, ValueError):
+                display_number = None
+        elif index is not None:
+            ordinal = 0
+            for row in phases:
+                if _is_integer_phase(row):
+                    ordinal += 1
+                if row is phase:
+                    display_number = float(ordinal) if _is_integer_phase(phase) else None
+                    break
     elif index is not None:
-        display_number = index + 1
+        ordinal = 0
+        for i, row in enumerate(phases):
+            if not _is_integer_phase(row):
+                continue
+            ordinal += 1
+            if i == index:
+                display_number = float(ordinal)
+                break
     return {
         "index": index,
         "phase_number": display_number,
@@ -324,9 +377,15 @@ def _match_from_phase(
         return None
     errors = part_errors or {key: None for key in PART_ERROR_KEYS}
     numeric = [float(value) for value in errors.values() if value is not None]
-    try:
-        display_num = round(float(phase.get("number", index + 1)), 1)
-    except (TypeError, ValueError):
+    raw_num = phase.get("number")
+    if raw_num is not None:
+        try:
+            display_num = round(float(raw_num), 1)
+        except (TypeError, ValueError):
+            display_num = index + 1
+    elif _is_integer_phase(phase):
+        display_num = index + 1
+    else:
         display_num = index + 1
     return {
         "phase_number": display_num,

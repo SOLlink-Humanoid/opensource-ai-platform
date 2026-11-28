@@ -41,16 +41,6 @@ def probe_data_logger(
 
 
 def resolve_studio_raw_preview(camera_service: Any) -> bool:
-    """Raw MJPEG only (no YOLO annotate path) when relaying camera_stream and logger is up."""
-    if os.environ.get("OAP_STUDIO_RAW_PREVIEW", "").strip().lower() in {"0", "false", "no", "off"}:
-        return False
-    from .camera_stream_relay import CameraStreamRelayService
-
-    if not isinstance(camera_service, CameraStreamRelayService):
-        return False
-    if not probe_data_logger():
-        return False
-    _log.info(
-        "Studio raw preview: camera_stream relay + data_logger; YOLO overlay stream disabled"
-    )
-    return True
+    """Deprecated: OAP always uses GDK + YOLO overlay; no data_studio raw-preview path."""
+    del camera_service
+    return False

@@ -1,0 +1,74 @@
+# Open Source AI Platform — runtime profile
+# Copy to config.yaml and edit, or set OAP_CONFIG=/path/to/config.yaml
+#
+# mode:
+#   robot   — GDK camera + ROS2 on Agibot G2
+#   mock    — synthetic camera/inference (UI only)
+
+mode: robot
+
+server:
+  host: 127.0.0.1
+  port: 8095
+
+# Workspace root (relative paths below are joined to this directory)
+paths:
+  vla_root: .
+  yolo_model: models/YOLO11/best.pt
+  openvla_root: models/OpenVLA
+  # Omit openvla_version to auto-pick the highest vN under models/OpenVLA (v2, v3, …).
+  # openvla_version: v2
+  # Directory of full-body pose files, or one .json file.
+  poses_file: ../poses/full_body_poses
+  phases_file: config/openvla/phases.json
+  # Key (0.1, 0.2, …) → hand joint vectors, one JSON file per grip set.
+  # Shared with external bridge (not under platform config/).
+  hand_poses_dir: ../poses/hand_poses
+
+openvla:
+  # false: skip GPU weight load and /api/openvla/infer (UI tabs still work)
+  enabled: true
+  instruction: pick up the box
+  interval_sec: 2.5
+  device: cuda
+  # warmup: true
+
+robot:
+  # GPU: same as task_planner/start_web.sh (CUDA + pydeps). Overrides:
+  openvla_device: cuda
+  yolo_device: cuda
+  # topics_yaml: /home/agi/data_manager/config/agibot_g2_topics.yaml
+  # mapping_yaml: /home/agi/data_manager/data_logger/robots/agibot_g2/config/agibot_g2_mapping.yaml
+  action_arm: left_arm
+
+lerobot:
+  # state_file: /tmp/lerobot_live.json
+  act_placeholder: true
+  # UI lists models/LeRobot/* checkpoints; shared deploy spec:
+  # runtime_root: lerobot_runtime
+  # models_dir: models/LeRobot
+  # policy_template: agibot_g2_act.json
+  # device: cuda   # optional; auto-detect when omitted (see Configuration → LeRobot GPU)
+
+yolo:
+  enabled: true
+  confidence: 0.7
+  image_size: 640
+  interval_sec: 0.2
+  device: cuda
+  # Per-class confidence from the YOLO tab is saved as yolo_targets.json in the
+  # same folder as the YOLO weights (legacy files next to config.yaml are still read once).
+
+# Robot: GDK head poll only (YOLO/OpenVLA/LeRobot share one in-process frame hub).
+camera_stream:
+  auto: false
+  force_gdk: true
+
+studio:
+  raw_preview_when_peers_up: false
+
+# Head camera resize/crop for OpenVLA & LeRobot UI streams and model inference ([H,W] / [x,y])
+head_camera:
+  resize_shape: [400, 640]
+  crop_start_xy: [10, 90]
+  crop_shape: [300, 620]

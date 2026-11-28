@@ -29,12 +29,6 @@ def start_openvla_load(
         state["openvla_load_error"] = None
         return
 
-    if not getattr(settings, "openvla_enabled", True):
-        state["openvla_load_status"] = "disabled"
-        state["openvla_load_error"] = None
-        _log.info("OpenVLA load skipped (OPENVLA_ENABLED=0)")
-        return
-
     err = deps_error()
     if err:
         state["openvla_load_status"] = "error"

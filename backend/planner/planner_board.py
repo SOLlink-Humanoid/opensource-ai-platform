@@ -28,11 +28,13 @@ def build_phase_models(
                 error_head = grouped.get("head")
                 parts = [v for v in grouped.values() if v is not None]
                 error_sum = sum(parts) if parts else None
-        raw_number = phase.get("number", index + 1)
-        try:
-            phase_number = round(float(raw_number), 1)
-        except (TypeError, ValueError):
-            phase_number = float(index + 1)
+        phase_number: float | None = None
+        raw_number = phase.get("number")
+        if raw_number is not None:
+            try:
+                phase_number = round(float(raw_number), 1)
+            except (TypeError, ValueError):
+                phase_number = None
         models.append(
             PhaseModel(
                 id=phase["id"],

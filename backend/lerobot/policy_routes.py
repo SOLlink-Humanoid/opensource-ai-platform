@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import hand_pose_map, policy_run
+from . import hand_pose_map, policy_run, policy_tag_map
 
 
 class PolicyArmPostprocessOverrides(BaseModel):
@@ -38,6 +38,11 @@ class PolicyActionOverrides(BaseModel):
 class HandMappingBody(BaseModel):
     policy: str = Field(..., min_length=1)
     file: str = ""
+
+
+class PolicyTagMappingBody(BaseModel):
+    policy: str = Field(..., min_length=1)
+    tags: list[str] = Field(default_factory=list)
 
 
 class PolicyRunBody(BaseModel):
@@ -101,6 +106,26 @@ def register_lerobot_policy_routes(router: APIRouter | None = None) -> APIRouter
             "directory": str(hand_pose_map.hand_poses_dir()),
             "files": hand_pose_map.list_pose_files(),
             "selections": selections,
+        }
+
+    @r.get("/tag-mappings")
+    def tag_mappings() -> dict:
+        return {
+            "ok": True,
+            "max_tags": policy_tag_map.max_tags(),
+            "tags_by_policy": policy_tag_map.tags_by_policy(),
+        }
+
+    @r.put("/tag-mappings")
+    def save_tag_mapping(body: PolicyTagMappingBody) -> dict:
+        try:
+            tags_by_policy = policy_tag_map.set_policy_tags(body.policy, body.tags)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "max_tags": policy_tag_map.max_tags(),
+            "tags_by_policy": tags_by_policy,
         }
 
     @r.get("/policies/run-defaults")

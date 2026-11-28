@@ -23,6 +23,8 @@ openvla:
   enabled: true
   instruction: pick up the box
   interval_sec: 2.5
+  section: "1"
+  # version: v7
   device: cuda
   live: true
 
@@ -42,14 +44,13 @@ yolo:
   interval_sec: 0.2
   device: cuda
 
-# camera_stream 미사용 시 GDK 폴링. 필요 시 auto: true 로 릴레이 복구
+# Robot 모드: GDK 폴링만 사용 (camera_stream / data-logger 연동 없음)
 camera_stream:
   auto: false
-  base_url: http://127.0.0.1:8003
+  force_gdk: true
 
 studio:
   raw_preview_when_peers_up: false
-  data_logger_url: http://127.0.0.1:8002
 
 # OpenVLA / LeRobot 실시간 화면 및 추론 입력 (head_color · head_depth 공통)
 head_camera:

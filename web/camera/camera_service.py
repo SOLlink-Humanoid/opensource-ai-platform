@@ -304,25 +304,5 @@ def build_camera_service(
     del mapping_path
     if mock:
         return MockCameraService(topics_path=topics_path)
-    from .camera_stream_relay import (
-        camera_stream_base_url,
-        CameraStreamRelayService,
-        resolve_camera_stream_relay,
-    )
-
-    base_url = camera_stream_base_url()
-    relay_ids = resolve_camera_stream_relay(topics_path=topics_path, base_url=base_url)
-    if relay_ids:
-        _log.info(
-            "Using camera_stream relay at %s (cameras=%s); skipping GDK poll",
-            base_url,
-            ",".join(sorted(relay_ids)),
-        )
-        return CameraStreamRelayService(
-            base_url=base_url,
-            camera_ids=relay_ids,
-            topics_path=topics_path,
-            apply_oap_pipeline=False,
-        )
-    _log.info("camera_stream unavailable — using GDK camera poll")
+    _log.info("OAP camera: GDK head poll only (camera_stream / data-logger relay disabled)")
     return GdkCameraService(topics_path=topics_path)

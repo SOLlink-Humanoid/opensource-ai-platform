@@ -12,3 +12,10 @@ lerobot_runtime/deployment/logs/
 lerobot_runtime/python3.12.INFO
 lerobot_runtime/*.log.*
 .git-commit-plan.sh
+
+# Robot-local weights, logs, and runtime config. Do not publish.
+models/
+python3.12.INFO
+python3.12.log.INFO.*
+config/
+data/right_gripper_raw_inference_trace.txt

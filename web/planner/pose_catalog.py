@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from shared.action_layout import load_action_layout
-from shared.joint_names import HEAD_JOINTS, PART_ERROR_KEYS, joint_group, joint_part_group
+from shared.joint_names import BODY_JOINTS, HEAD_JOINTS, PART_ERROR_KEYS, joint_group, joint_part_group
 
 _PART_KEYS = ("waist", "body", "head", "left_arm", "right_arm", "left_hand", "right_hand")
 
@@ -154,6 +154,9 @@ class PoseCatalog:
                 names["left_hand"] = joints
             elif channel_id == "RIGHT_GRIPPER":
                 names["right_hand"] = joints
+        if "waist" not in names:
+            names["waist"] = list(BODY_JOINTS)
+            names["body"] = list(BODY_JOINTS)
         return names
 
     def _joints_from_entry(self, entry: dict[str, Any]) -> dict[str, float] | None:

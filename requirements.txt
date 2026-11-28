@@ -1,0 +1,4 @@
+# Mac dev originally reused g2-controller/task_planner/requirements-web.txt.
+# On this Thor board install requirements-linux.txt into .venv-thor instead.
+pyyaml>=6.0
+timm==0.9.16
