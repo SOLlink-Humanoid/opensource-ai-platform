@@ -1,0 +1,42 @@
+[
+  {
+    "id": "rule-1795591626026-43b08fbeb0812",
+    "name": "pick and lift",
+    "openvla_profile": "small-box-horizon",
+    "openvla_phase_id": "",
+    "yolo_tag": "",
+    "yolo_label": "",
+    "yolo_min_count": 1,
+    "end_openvla_profile": "",
+    "end_openvla_phase_id": "",
+    "end_yolo_tag": "",
+    "end_yolo_label": "",
+    "end_yolo_min_count": 1,
+    "actions": [],
+    "policy_id": "",
+    "waist_mode": "",
+    "waist_partial_file": "",
+    "waist_pose_name": "",
+    "waist_speed": 0.05
+  },
+  {
+    "id": "rule-1795593763912-62916e44ae84c8",
+    "name": "turn",
+    "openvla_profile": "",
+    "openvla_phase_id": "",
+    "yolo_tag": "",
+    "yolo_label": "",
+    "yolo_min_count": 1,
+    "end_openvla_profile": "",
+    "end_openvla_phase_id": "",
+    "end_yolo_tag": "",
+    "end_yolo_label": "",
+    "end_yolo_min_count": 1,
+    "actions": [],
+    "policy_id": "",
+    "waist_mode": "",
+    "waist_partial_file": "",
+    "waist_pose_name": "",
+    "waist_speed": 0.05
+  }
+]

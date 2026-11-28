@@ -1,0 +1,76 @@
+{
+  "active_profile_id": "ctprof-1795596602389-5678a3df371c8",
+  "profiles": [
+    {
+      "id": "ctprof-1795596602389-5678a3df371c8",
+      "name": "임시 프로필",
+      "phase_profile": "",
+      "steps": [
+        {
+          "id": "act-1795596734012-2b1050ea7d8a98",
+          "kind": "waist",
+          "policy_id": "",
+          "waist_partial_file": "small-box-policy1.json",
+          "waist_pose_name": "turn-right",
+          "waist_speed": 0.1
+        },
+        {
+          "id": "act-1795596756377-43f2a8330d8f78",
+          "kind": "lerobot_policy",
+          "policy_id": "run_small_box_policy_1_(hand_O)_20261123",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05
+        },
+        {
+          "id": "act-1795596767394-ad8254dc9a4b9",
+          "kind": "waist",
+          "policy_id": "",
+          "waist_partial_file": "small-box-policy2.json",
+          "waist_pose_name": "turn",
+          "waist_speed": 0.1
+        },
+        {
+          "id": "act-1795596785858-00cbe06eedc748",
+          "kind": "lerobot_policy",
+          "policy_id": "run_small_box_policy_2_(hand_O)_20261123",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05
+        },
+        {
+          "id": "act-1795596792187-e958f6775fceb",
+          "kind": "lerobot_policy",
+          "policy_id": "run_small_box_policy_3_20261121",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05
+        },
+        {
+          "id": "act-1795596810434-a32ba56b59d228",
+          "kind": "lerobot_policy",
+          "policy_id": "run_small_box_policy_4_(horizon)_20261124",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05
+        },
+        {
+          "id": "act-1795596818192-fcb2344faf4cb",
+          "kind": "waist",
+          "policy_id": "",
+          "waist_partial_file": "small-box-policy5.json",
+          "waist_pose_name": "start-waist",
+          "waist_speed": 0.1
+        },
+        {
+          "id": "act-1795596834329-adfb683393bb8",
+          "kind": "lerobot_policy",
+          "policy_id": "run_green_box_policy_5_20261124",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05
+        }
+      ]
+    }
+  ]
+}

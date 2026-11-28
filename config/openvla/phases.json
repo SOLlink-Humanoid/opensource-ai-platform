@@ -1,0 +1,267 @@
+{
+  "active_profile": "small-box-vertical",
+  "big-box": {
+    "phases": [
+      {
+        "id": "6a986a674841",
+        "description": "start",
+        "pose_name": "start",
+        "number": 1.0,
+        "pose_file": "big-box-full-poese.json"
+      },
+      {
+        "id": "58ed5a54a233",
+        "description": "pick_empty_box",
+        "pose_name": "pick-big-empty-box",
+        "number": 2.0,
+        "pose_file": "big-box-full-poese.json"
+      },
+      {
+        "id": "da83933dbd6d",
+        "description": "lift_empty_box",
+        "pose_name": "lift-big-empty-box",
+        "number": 3.0,
+        "pose_file": "big-box-full-poese.json"
+      },
+      {
+        "id": "1767b30c4b24",
+        "description": "turn_to_bench",
+        "pose_name": "turn-to-bench-with-big-box",
+        "number": 4.0,
+        "pose_file": "big-box-full-poese.json"
+      },
+      {
+        "id": "c6bd75843e74",
+        "description": "place_empty_box",
+        "pose_name": "place-big-empty-box",
+        "number": 5.0,
+        "pose_file": "big-box-full-poese.json"
+      },
+      {
+        "id": "13e5bf64cd85",
+        "description": "free_empty_box",
+        "pose_name": "free-big-empty-box",
+        "number": 6.0,
+        "pose_file": "big-box-full-poese.json"
+      }
+    ],
+    "tags": [
+      "big"
+    ],
+    "hand_pose_file": "big-box-hand-poses.json"
+  },
+  "small-box-horizon": {
+    "phases": [
+      {
+        "id": "phase-mwbywgic",
+        "description": "start",
+        "pose_name": "start (small/1)",
+        "number": 1.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-mwbywhih",
+        "description": "prepare-to-pick-empty-box",
+        "pose_name": "prepare-to-pick-empty-box (small/1.5)",
+        "after_phase": 1,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-mwbywgnk",
+        "description": "pick-empty-box",
+        "pose_name": "pick-empty-box (small/2)",
+        "number": 2.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-mwbywgt7",
+        "description": "lift-empty-box",
+        "pose_name": "lift-empty-box (small/3)",
+        "number": 3.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-mwbywgyj",
+        "description": "turn-to-bench",
+        "pose_name": "turn-to-bench (small/4)",
+        "number": 4.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-mwbywh3l",
+        "description": "place-empty-box",
+        "pose_name": "place-empty-box (small/5)",
+        "number": 5.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-mwu8l8jd",
+        "description": "ready-packing",
+        "pose_name": "ready-packing (small/6)",
+        "number": 6.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-mwu8m3jt",
+        "description": "pack",
+        "pose_name": "pack-horizon (small/7)",
+        "number": 7.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-mwumzgoa",
+        "description": "lift-full-box",
+        "pose_name": "lift-full-box (small/8)",
+        "number": 8.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-mwun1hno",
+        "description": "turn-to-ship",
+        "pose_name": "turn-to-ship (small/9)",
+        "number": 9.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-mwun2b4l",
+        "description": "place-to-ship",
+        "pose_name": "place-to-ship (small/10)",
+        "number": 10.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-mwun3l0r",
+        "description": "complete",
+        "pose_name": "complete (small/11)",
+        "number": 11.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-mwu8kteh",
+        "description": "change-snap-to-ready-pick",
+        "pose_name": "change-snap-to-ready-pick (small/5.5)",
+        "after_phase": 10,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-mwun36jo",
+        "description": "leave-from-box",
+        "pose_name": "leave-from-box (small/10.5)",
+        "after_phase": 11,
+        "pose_file": "small-box-full-poese.json"
+      }
+    ],
+    "tags": [
+      "small",
+      "horizon"
+    ],
+    "hand_pose_file": "small-box-hand-poses.json"
+  },
+  "small-box-vertical": {
+    "phases": [
+      {
+        "id": "phase-sbxv-a1wgic",
+        "description": "start",
+        "pose_name": "start (small/1)",
+        "number": 1.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-sbxv-a1whih",
+        "description": "prepare-to-pick-empty-box",
+        "pose_name": "prepare-to-pick-empty-box (small/1.5)",
+        "after_phase": 1,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-sbxv-a1wgnk",
+        "description": "pick-empty-box",
+        "pose_name": "pick-empty-box (small/2)",
+        "number": 2.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-sbxv-a1wgt7",
+        "description": "lift-empty-box",
+        "pose_name": "lift-empty-box (small/3)",
+        "number": 3.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-sbxv-a1wgyj",
+        "description": "turn-to-bench",
+        "pose_name": "turn-to-bench (small/4)",
+        "number": 4.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-sbxv-a1wh3l",
+        "description": "place-empty-box",
+        "pose_name": "place-empty-box (small/5)",
+        "number": 5.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-sbxv-a2l8jd",
+        "description": "ready-packing",
+        "pose_name": "ready-packing (small/6)",
+        "number": 6.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-sbxv-a2m3jt",
+        "description": "pack",
+        "pose_name": "pack-vertical (small/7)",
+        "number": 7.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-sbxv-a3zgoa",
+        "description": "lift-full-box",
+        "pose_name": "lift-full-box (small/8)",
+        "number": 8.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-sbxv-a41hno",
+        "description": "turn-to-ship",
+        "pose_name": "turn-to-ship (small/9)",
+        "number": 9.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-sbxv-a42b4l",
+        "description": "place-to-ship",
+        "pose_name": "place-to-ship (small/10)",
+        "number": 10.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-sbxv-a43l0r",
+        "description": "complete",
+        "pose_name": "complete (small/11)",
+        "number": 11.0,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-sbxv-a2kteh",
+        "description": "change-snap-to-ready-pick",
+        "pose_name": "change-snap-to-ready-pick (small/5.5)",
+        "after_phase": 10,
+        "pose_file": "small-box-full-poese.json"
+      },
+      {
+        "id": "phase-sbxv-a436jo",
+        "description": "leave-from-box",
+        "pose_name": "leave-from-box (small/10.5)",
+        "after_phase": 11,
+        "pose_file": "small-box-full-poese.json"
+      }
+    ],
+    "tags": [
+      "small",
+      "vertical"
+    ],
+    "hand_pose_file": "small-box-hand-poses.json"
+  }
+}
