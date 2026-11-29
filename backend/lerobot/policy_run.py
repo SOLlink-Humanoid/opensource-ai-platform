@@ -6,7 +6,10 @@ import json
 import os
 import re
 import shlex
+import signal
+import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -36,6 +39,29 @@ _DEFAULT_MODELS_ROOT = _PLATFORM_ROOT / "models" / "LeRobot"
 _DEFAULT_POLICY_TEMPLATE = "agibot_g2_act.json"
 _DEFAULT_ROBOT_CONFIG = "deployment/configs/robot/agibot_g2_opensource_ai.json"
 _DEFAULT_GENERATOR = "deployment/main/general_policy_action_generator_agibot_g2.py"
+
+# Policy session: one long-lived process that keeps ROS/GDK, the camera polling
+# and the loaded models warm, so a policy start does not pay for them again.
+# It sends no servo command while no policy is executing.
+SESSION_PID_FILE = WORK / "session.pid"
+SESSION_SCRIPT_FILE = WORK / "session.sh"
+SESSION_SOCKET = WORK / "session.sock"
+SESSION_INFO_FILE = WORK / "session.json"
+SESSION_BOOT_POLICY_FILE = WORK / "session_boot_policy.json"
+SESSION_PRELOAD_FILE = WORK / "session_preload.json"
+SESSION_TMUX = "oap_lerobot_session"
+SESSION_GENERATOR = "deployment/main/policy_session_agibot_g2.py"
+SESSION_BOOT_TIMEOUT_SECONDS = 90.0
+SESSION_IDLE_TIMEOUT_SECONDS = 300.0
+SESSION_MAX_MODELS = 16
+SESSION_RUN_REQUEST_TIMEOUT_SECONDS = 30.0
+SESSION_STOP_REQUEST_TIMEOUT_SECONDS = 20.0
+SESSION_EXIT_WAIT_SECONDS = 12.0
+
+# Other arm controllers that must not run next to a policy.
+CONTROLLER_KILL_PATTERNS = ("agibot_g2.*teleop", "g2_bridge")
+
+_SESSION_LOCK = threading.RLock()
 
 _LEGACY_BWR_ROOT = "/home/agi/bwr-lerobot"
 _LEGACY_POLICY_DIR = "bwr/deployment/workflow/action/policy_action/opensource-ai"
@@ -94,22 +120,28 @@ def policy_template_path() -> Path:
     return lerobot_runtime_root() / policy_template_relative()
 
 
-def _default_activate(runtime_root: Path) -> str:
+def _default_activate(runtime_root: Path, *, kill_controllers: bool = True) -> str:
     lr = shlex.quote(str(runtime_root))
     py_path = (
         f"{lr}/deployment/main:"
         f"{lr}/deployment"
     )
-    return "\n".join(
-        [
-            "source /home/agi/app/env.sh",
-            "source /home/agi/venv-g2/bin/activate",
-            "source /opt/ros/kilted/setup.bash",
-            f'export PYTHONPATH="{py_path}:${{PYTHONPATH:-}}"',
-            "pkill -f 'agibot_g2.*teleop' || true",
-            "pkill -f g2_bridge || true",
-        ]
-    )
+    lines = [
+        "source /home/agi/app/env.sh",
+        "source /home/agi/venv-g2/bin/activate",
+        "source /opt/ros/kilted/setup.bash",
+        f'export PYTHONPATH="{py_path}:${{PYTHONPATH:-}}"',
+    ]
+    if kill_controllers:
+        lines.extend(
+            f"pkill -f {shlex.quote(pattern)} || true"
+            for pattern in CONTROLLER_KILL_PATTERNS
+        )
+    return "\n".join(lines)
+
+
+def _custom_activate() -> str:
+    return os.environ.get("OAP_LEROBOT_ACTIVATE", "").strip()
 
 
 def deployment_config() -> dict[str, str]:
@@ -125,8 +157,7 @@ def deployment_config() -> dict[str, str]:
             or _DEFAULT_ROBOT_CONFIG
         ).strip(),
         "generator": _DEFAULT_GENERATOR,
-        "activate": os.environ.get("OAP_LEROBOT_ACTIVATE", "").strip()
-        or _default_activate(runtime),
+        "activate": _custom_activate() or _default_activate(runtime),
     }
     return cfg
 
@@ -356,7 +387,9 @@ def write_active_policy(
     *,
     runtime_overrides: dict[str, Any] | None = None,
     action_overrides: dict[str, Any] | None = None,
+    path: Path | None = None,
 ) -> Path:
+    target = path or ACTIVE_POLICY_FILE
     model_dir = models_root() / model_id
     merged = merge_policy_for_model(model_dir)
     _merge_policy_overrides(
@@ -368,12 +401,12 @@ def write_active_policy(
     if hand_table is not None:
         merged["hand_key_poses"] = hand_table
         merged["hand_pose_transition_sec"] = 1.0
-    WORK.mkdir(parents=True, exist_ok=True)
-    ACTIVE_POLICY_FILE.write_text(
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
         json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
-    return ACTIVE_POLICY_FILE
+    return target
 
 
 def resolve_model_id(selection: str) -> str:
@@ -568,7 +601,414 @@ def _read_policy_line_from_file() -> str:
         return ""
 
 
+class SessionUnavailable(RuntimeError):
+    """The session cannot take the request; the caller should not rely on it."""
+
+
+class SessionBusy(RuntimeError):
+    """The session is already executing a policy."""
+
+
+def session_enabled() -> bool:
+    raw = os.environ.get("OAP_LEROBOT_SESSION", "1").strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
+def _append_log(text: str) -> None:
+    try:
+        with LOG_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(text)
+    except OSError:
+        pass
+
+
+def _session_request(payload: dict[str, Any], timeout: float = 3.0) -> dict[str, Any]:
+    """One JSON line to the session's control socket, one JSON line back."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(timeout)
+            conn.connect(str(SESSION_SOCKET))
+            conn.sendall(json.dumps(payload).encode("utf-8") + b"\n")
+            buffer = b""
+            while b"\n" not in buffer:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                buffer += chunk
+        reply = json.loads(buffer.decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SessionUnavailable(f"세션 제어 소켓 오류: {exc}") from exc
+    if not isinstance(reply, dict):
+        raise SessionUnavailable("세션 응답 형식이 올바르지 않습니다")
+    return reply
+
+
+def _session_pid() -> int | None:
+    try:
+        pid = int(SESSION_PID_FILE.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    if not _pid_alive(pid):
+        return None
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return pid
+    # The pid file outlives the process; do not mistake a recycled pid for it.
+    markers = (SESSION_SCRIPT_FILE.name, Path(SESSION_GENERATOR).name)
+    return pid if any(marker in cmdline for marker in markers) else None
+
+
+def _read_session_info() -> dict[str, Any]:
+    try:
+        data = json.loads(SESSION_INFO_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_session_info(info: dict[str, Any]) -> None:
+    try:
+        SESSION_INFO_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SESSION_INFO_FILE.write_text(json.dumps(info), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def session_status(*, keepalive: bool = False) -> dict[str, Any]:
+    """state: off | booting | idle | running | hung.
+
+    keepalive=True resets the session's idle timer; plain polls do not, so a
+    session nobody holds any more shuts itself down.
+    """
+    result: dict[str, Any] = {
+        "ok": True,
+        "enabled": session_enabled(),
+        "state": "off",
+        "pid": None,
+    }
+    pid = _session_pid()
+    if pid is None:
+        return result
+    result["pid"] = pid
+    info = _read_session_info()
+    request = {"cmd": "status", "keepalive": bool(keepalive)}
+    try:
+        reply = _session_request(request)
+    except SessionUnavailable:
+        reply = None
+        if info.get("ready"):
+            # It answered before; one slow reply is not enough to call it hung.
+            time.sleep(0.5)
+            try:
+                reply = _session_request(request, timeout=6.0)
+            except SessionUnavailable:
+                reply = None
+    if reply is None or not reply.get("ok"):
+        elapsed = time.time() - float(info.get("started_at") or 0.0)
+        booting = not info.get("ready") and elapsed < SESSION_BOOT_TIMEOUT_SECONDS
+        result["state"] = "booting" if booting else "hung"
+        result["boot_elapsed_s"] = round(elapsed, 1)
+        return result
+    if not info.get("ready"):
+        info["ready"] = True
+        info["ready_after_s"] = round(time.time() - float(info.get("started_at") or 0.0), 1)
+        _write_session_info(info)
+    status = reply.get("status") or {}
+    result["state"] = "running" if status.get("state") == "running" else "idle"
+    for key in (
+        "policy",
+        "task_status",
+        "cached_models",
+        "preload_pending",
+        "preload_errors",
+        "fault",
+        "missing_observations",
+        "last_result",
+        "uptime_s",
+    ):
+        if key in status:
+            result[key] = status[key]
+    result["ready_after_s"] = info.get("ready_after_s")
+    return result
+
+
+def _session_preload_models(
+    policies: list[str] | None,
+    preload_all: bool,
+) -> list[Path]:
+    """Checkpoints to keep loaded: the requested ones first, then the rest."""
+    root = models_root()
+    names: list[str] = []
+    for raw in policies or []:
+        try:
+            names.append(resolve_model_id(str(raw)))
+        except ValueError:
+            continue
+    if preload_all and root.is_dir():
+        names.extend(sorted(os.listdir(root)))
+    ordered: list[Path] = []
+    for name in names:
+        model_dir = root / name
+        if model_dir in ordered or not is_lerobot_checkpoint(model_dir):
+            continue
+        if validate_checkpoint_against_contract(model_dir)[0]:
+            ordered.append(model_dir)
+    return ordered[:SESSION_MAX_MODELS]
+
+
+def build_session_script(bwr: dict[str, str]) -> str:
+    root = (bwr.get("root") or "").strip()
+    if not root.startswith("/"):
+        raise ValueError("lerobot runtime root 는 절대경로여야 합니다")
+    robot_config = (bwr.get("robot_config") or "").strip()
+    if not robot_config:
+        raise ValueError("robot_config 경로가 없습니다")
+    # Starting a session moves nothing, so it leaves other controllers alone;
+    # they are stopped when a policy actually starts (_kill_other_controllers).
+    activate = _custom_activate() or _default_activate(
+        lerobot_runtime_root(),
+        kill_controllers=False,
+    )
+    state_file = os.environ.get("OAP_LEROBOT_STATE_FILE", "/tmp/oap_lerobot_live.json")
+    lines = [
+        "#!/bin/bash",
+        "set -eo pipefail",
+        f"cd {shlex.quote(root)}",
+        "set +e",
+        *activate.splitlines(),
+        "set -eo pipefail",
+        "export PYTHONUNBUFFERED=1",
+        f"export OAP_LEROBOT_STATE_FILE={shlex.quote(state_file)}",
+        f"echo $$ > {shlex.quote(str(SESSION_PID_FILE))}",
+        "echo '[oap] starting policy session'",
+        "exec python3 -u "
+        f"{shlex.quote(SESSION_GENERATOR)} --robot {shlex.quote(robot_config)} "
+        f"--policy {shlex.quote(str(SESSION_BOOT_POLICY_FILE))} "
+        f"--control-socket {shlex.quote(str(SESSION_SOCKET))} "
+        f"--idle-timeout {float(SESSION_IDLE_TIMEOUT_SECONDS)} "
+        f"--max-models {int(SESSION_MAX_MODELS)} "
+        f"--preload-file {shlex.quote(str(SESSION_PRELOAD_FILE))}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def start_session(
+    policies: list[str] | None = None,
+    *,
+    preload_all: bool = True,
+    deployment: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Bring the session up (or reuse it) and queue checkpoints for preloading.
+
+    Returns as soon as the process exists; poll session_status() for "idle".
+    """
+    if not session_enabled():
+        raise ValueError("LeRobot 세션 모드가 꺼져 있습니다 (OAP_LEROBOT_SESSION=0)")
+    bwr = deployment or deployment_config()
+    with _SESSION_LOCK:
+        models = _session_preload_models(policies, preload_all)
+        current = session_status(keepalive=True)
+        if current["state"] in ("idle", "running"):
+            if models:
+                try:
+                    _session_request(
+                        {"cmd": "preload", "models": [str(path) for path in models]}
+                    )
+                except SessionUnavailable:
+                    pass
+            return session_status()
+        if current["state"] == "booting":
+            return current
+        if current["state"] == "hung":
+            _kill_session()
+        if _process_policy_status().get("running"):
+            raise ValueError(
+                "LeRobot 정책이 실행 중입니다. 정책을 중지한 뒤 세션을 시작하세요."
+            )
+        if not models:
+            raise ValueError(
+                f"세션에 올릴 수 있는 호환 체크포인트가 없습니다: {models_root()}"
+            )
+        write_active_policy(models[0].name, path=SESSION_BOOT_POLICY_FILE)
+        SESSION_PRELOAD_FILE.write_text(
+            json.dumps([str(path) for path in models[1:]]),
+            encoding="utf-8",
+        )
+        script = build_session_script(bwr)
+        SESSION_SCRIPT_FILE.write_text(script, encoding="utf-8")
+        SESSION_SCRIPT_FILE.chmod(0o755)
+        SESSION_SOCKET.unlink(missing_ok=True)
+        SESSION_PID_FILE.unlink(missing_ok=True)
+        LOG_FILE.write_text(
+            "===== 세션 시작 =====\n" + script + "\n\n===== 로그 =====\n",
+            encoding="utf-8",
+        )
+        _write_session_info(
+            {
+                "started_at": time.time(),
+                "ready": False,
+                "boot_model": models[0].name,
+                "preload": [path.name for path in models[1:]],
+            }
+        )
+        log_q = shlex.quote(str(LOG_FILE))
+        script_q = shlex.quote(str(SESSION_SCRIPT_FILE))
+        pid_q = shlex.quote(str(SESSION_PID_FILE))
+        tmux_q = shlex.quote(SESSION_TMUX)
+        run_in_tmux = f"bash {script_q} >> {log_q} 2>&1"
+        command = (
+            "if command -v tmux >/dev/null 2>&1; then "
+            f"tmux kill-session -t {tmux_q} 2>/dev/null || true; "
+            f"tmux new-session -d -s {tmux_q} {shlex.quote(run_in_tmux)}; "
+            "else "
+            f"nohup setsid bash {script_q} >> {log_q} 2>&1 < /dev/null & "
+            "fi; "
+            f"i=0; while [ ! -s {pid_q} ] && [ \"$i\" -lt {REMOTE_PID_FILE_WAIT_ITER} ]; "
+            "do sleep 0.1; i=$((i+1)); done; "
+            f"if [ ! -s {pid_q} ]; then "
+            "echo '세션 프로세스가 PID를 쓰지 못했습니다' >&2; exit 1; fi"
+        )
+        _run_shell(command, timeout=60)
+        return session_status()
+
+
+def _wait_pid_exit(pid: int, seconds: float) -> bool:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.1)
+    return not _pid_alive(pid)
+
+
+def _kill_session(pid: int | None = None) -> None:
+    """Make sure the session process is gone, then clear its files."""
+    pid = pid if pid is not None else _session_pid()
+    if pid is not None:
+        for sig, wait in ((signal.SIGINT, 8.0), (signal.SIGKILL, 3.0)):
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                break
+            if _wait_pid_exit(pid, wait):
+                break
+    _run_shell(
+        f"tmux kill-session -t {shlex.quote(SESSION_TMUX)} 2>/dev/null || true",
+        timeout=10,
+        check=False,
+    )
+    for path in (SESSION_PID_FILE, SESSION_SOCKET, SESSION_INFO_FILE):
+        path.unlink(missing_ok=True)
+
+
+def stop_session() -> dict[str, Any]:
+    """End the session, including any policy it is executing."""
+    with _SESSION_LOCK:
+        pid = _session_pid()
+        if pid is None:
+            _kill_session()
+            return {"ok": True, "state": "off", "stopped": False}
+        try:
+            _session_request({"cmd": "shutdown"})
+            exited = _wait_pid_exit(pid, SESSION_EXIT_WAIT_SECONDS)
+        except SessionUnavailable:
+            exited = False
+        _kill_session(None if exited else pid)
+        POLICY_FILE.unlink(missing_ok=True)
+        _append_log("\n===== 세션 종료 =====\n")
+        return {"ok": True, "state": "off", "stopped": True}
+
+
+def _wait_for_session_boot() -> str:
+    """Session state, after giving a booting session the chance to come up."""
+    if not session_enabled():
+        return "off"
+    while True:
+        state = session_status()["state"]
+        if state != "booting":
+            return state
+        time.sleep(0.5)
+
+
+def _kill_other_controllers() -> None:
+    """What the one-shot run script does before every policy start."""
+    if _custom_activate():
+        return  # a custom activation script owns this decision
+    for pattern in CONTROLLER_KILL_PATTERNS:
+        try:
+            subprocess.run(
+                ["pkill", "-f", pattern],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def _start_policy_in_session(
+    token: str,
+    active_policy: Path,
+    *,
+    skip_warmup: bool = False,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    _kill_other_controllers()
+    POLICY_FILE.write_text(token, encoding="utf-8")
+    request = {
+        "cmd": "run",
+        "policy": str(active_policy),
+        "skip_warmup": bool(skip_warmup),
+        "timeout": float(timeout) if timeout is not None else -1.0,
+    }
+    # The session keeps appending to this file; start the visible log afresh.
+    LOG_FILE.write_text(
+        "===== 실행 (세션) =====\n"
+        + json.dumps(request, ensure_ascii=False)
+        + "\n\n===== 로그 =====\n",
+        encoding="utf-8",
+    )
+    reply = _session_request(request, timeout=SESSION_RUN_REQUEST_TIMEOUT_SECONDS)
+    if not reply.get("ok"):
+        POLICY_FILE.unlink(missing_ok=True)
+        message = str(reply.get("error") or "세션이 실행을 거부했습니다")
+        if reply.get("code") == "busy":
+            raise SessionBusy(message)
+        raise SessionUnavailable(message)
+    status = reply.get("status") or {}
+    return {
+        "ok": True,
+        "pid": str(status.get("pid") or ""),
+        "policy": token,
+        "model_path": str((models_root() / token).resolve()),
+        "active_policy_file": str(active_policy),
+        "command": f"policy session run {active_policy}",
+        "log_path": str(LOG_FILE),
+        "session": True,
+    }
+
+
 def policy_status() -> dict[str, Any]:
+    """Whether a policy is executing, in the session or as a one-shot process.
+
+    An idle session is not a running policy; it is reported under "session".
+    """
+    session = session_status()
+    if session["state"] == "running":
+        return {
+            "running": True,
+            "pid": str(session["pid"]),
+            "policy": session.get("policy") or _read_policy_line_from_file(),
+            "session": session,
+        }
+    status = _process_policy_status()
+    if session["state"] != "off":
+        status["session"] = session
+    return status
+
+
+def _process_policy_status() -> dict[str, Any]:
     if PROCESS_PID_FILE.is_file():
         pid_s = PROCESS_PID_FILE.read_text(encoding="utf-8").strip()
         if pid_s.isdigit() and _pid_alive(int(pid_s)):
@@ -627,16 +1067,62 @@ def start_policy(
     timeout: float | None = None,
 ) -> dict[str, Any]:
     bwr = deployment or deployment_config()
-    status = policy_status()
-    if status.get("running"):
-        raise ValueError(f"이미 정책이 실행 중입니다 (pid {status.get('pid')})")
-    token = resolve_model_id(model_id)
-    ensure_model(bwr, token)
-    active_policy = write_active_policy(
-        token,
-        runtime_overrides=runtime_overrides,
-        action_overrides=action_overrides,
-    )
+    with _SESSION_LOCK:
+        status = policy_status()
+        if status.get("running"):
+            raise ValueError(f"이미 정책이 실행 중입니다 (pid {status.get('pid')})")
+        token = resolve_model_id(model_id)
+        ensure_model(bwr, token)
+        active_policy = write_active_policy(
+            token,
+            runtime_overrides=runtime_overrides,
+            action_overrides=action_overrides,
+        )
+        fallback = ""
+        session_state = _wait_for_session_boot()
+        if session_state == "running":
+            raise ValueError("이미 정책이 실행 중입니다")
+        if session_state == "idle":
+            try:
+                return _start_policy_in_session(
+                    token,
+                    active_policy,
+                    skip_warmup=skip_warmup,
+                    timeout=timeout,
+                )
+            except SessionBusy as exc:
+                raise ValueError("이미 정책이 실행 중입니다") from exc
+            except SessionUnavailable as exc:
+                fallback = str(exc) or "세션이 응답하지 않습니다"
+        # A one-shot generator and a session must never hold the robot together.
+        if _session_pid() is not None:
+            stop_session()
+        result = _start_policy_process(
+            bwr,
+            token,
+            active_policy,
+            skip_warmup=skip_warmup,
+            timeout=timeout,
+            note=(
+                f"[oap] 세션으로 실행하지 못해 단독 프로세스로 전환했습니다: {fallback}\n"
+                if fallback
+                else ""
+            ),
+        )
+        if fallback:
+            result["session_fallback"] = fallback
+        return result
+
+
+def _start_policy_process(
+    bwr: dict[str, str],
+    token: str,
+    active_policy: Path,
+    *,
+    skip_warmup: bool = False,
+    timeout: float | None = None,
+    note: str = "",
+) -> dict[str, Any]:
     script = build_run_script(
         bwr,
         str(active_policy),
@@ -649,7 +1135,8 @@ def start_policy(
     POLICY_FILE.write_text(token, encoding="utf-8")
     PROCESS_PID_FILE.unlink(missing_ok=True)
     header = (
-        "===== 실행 =====\n"
+        note
+        + "===== 실행 =====\n"
         + script
         + "\n\n===== 로그 =====\n"
     )
@@ -683,7 +1170,7 @@ def start_policy(
     deadline = time.time() + POLICY_STARTUP_ALIVE_SECONDS
     alive = False
     while time.time() < deadline:
-        if policy_status().get("running"):
+        if _process_policy_status().get("running"):
             alive = True
             break
         time.sleep(POLICY_STARTUP_POLL_SECONDS)
@@ -710,6 +1197,36 @@ def start_policy(
 
 
 def stop_policy() -> dict[str, Any]:
+    """Stop the running policy. A healthy session stays up for the next one."""
+    # No session lock here: a stop must never queue behind a start.
+    state = session_status()["state"]
+    if state in ("idle", "running"):
+        try:
+            reply = _session_request(
+                {"cmd": "stop"},
+                timeout=SESSION_STOP_REQUEST_TIMEOUT_SECONDS,
+            )
+        except SessionUnavailable:
+            reply = {}
+        if reply.get("ok"):
+            if _process_policy_status().get("running"):
+                return _stop_policy_process()
+            POLICY_FILE.unlink(missing_ok=True)
+            _append_log("\n===== 중지 완료 (세션 대기) =====\n")
+            return {
+                "ok": True,
+                "running": False,
+                "session": True,
+                "message": "정책이 중지되었습니다. 세션은 대기 상태로 유지됩니다.",
+            }
+        # The stop was not confirmed, so make sure nothing keeps commanding.
+        _kill_session()
+    elif state == "hung":
+        _kill_session()
+    return _stop_policy_process()
+
+
+def _stop_policy_process() -> dict[str, Any]:
     pid_path = shlex.quote(str(PROCESS_PID_FILE))
     rid_path = shlex.quote(str(PID_FILE))
     log_q = shlex.quote(str(LOG_FILE))

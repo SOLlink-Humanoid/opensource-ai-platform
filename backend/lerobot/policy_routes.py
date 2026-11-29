@@ -45,6 +45,12 @@ class PolicyTagMappingBody(BaseModel):
     tags: list[str] = Field(default_factory=list)
 
 
+class SessionStartBody(BaseModel):
+    # Checkpoints to load first; with preload_all the rest follow in the background.
+    policies: list[str] = Field(default_factory=list)
+    preload_all: bool = True
+
+
 class PolicyRunBody(BaseModel):
     policy: str = Field(..., min_length=1)
     runtime: PolicyRuntimeOverrides | None = None
@@ -165,6 +171,27 @@ def register_lerobot_policy_routes(router: APIRouter | None = None) -> APIRouter
     def policy_stop() -> dict:
         try:
             return policy_run.stop_policy()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @r.get("/session")
+    def session_status(keepalive: bool = False) -> dict:
+        return policy_run.session_status(keepalive=keepalive)
+
+    @r.post("/session/start")
+    def session_start(body: SessionStartBody) -> dict:
+        try:
+            return policy_run.start_session(
+                body.policies,
+                preload_all=body.preload_all,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @r.post("/session/stop")
+    def session_stop() -> dict:
+        try:
+            return policy_run.stop_session()
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -97,6 +97,36 @@ class AgibotG2Adapter(RobotIOAdapter):
         self._hand_commands_enabled = self._poll_hands
         self._hand_sent: Dict[RobotComponent, np.ndarray] = {}
         self._last_error_log: Dict[str, float] = {}
+        # Session mode only: while idle the servo loop sends nothing at all.
+        self._idle = False
+
+    # ------------------------------------------------------------------
+    # Idle gate (policy session keeps this process alive between policies)
+    # ------------------------------------------------------------------
+
+    @property
+    def command_fault(self) -> Optional[str]:
+        return self._command_fault
+
+    def set_idle(self, idle: bool) -> None:
+        """Silence (True) or re-arm (False) the servo loop.
+
+        Without this the 100Hz loop keeps re-stamping the last policy target
+        forever, so a process that outlives its policy would hold the joints
+        against any other controller. Returns only after an in-flight servo
+        frame has finished, so no frame is sent once set_idle(True) returns.
+        """
+        with self._target_lock:
+            self._idle = bool(idle)
+            self._latest_targets.clear()
+            self._timeout_holds.clear()
+            if not idle:
+                # Start the next policy like a fresh process would.
+                self._hand_sent.clear()
+                self._hand_commands_enabled = self._poll_hands
+        if idle:
+            with self._lock:
+                pass
 
     # ------------------------------------------------------------------
     # Setup
@@ -459,6 +489,8 @@ class AgibotG2Adapter(RobotIOAdapter):
         if not updates:
             return
         with self._target_lock:
+            if self._idle:
+                return
             self._latest_targets.update(updates)
             for component in updates:
                 self._timeout_holds.pop(component, None)
@@ -516,6 +548,9 @@ class AgibotG2Adapter(RobotIOAdapter):
             return received_at
         stamp = now
         with self._target_lock:
+            if self._idle or component not in self._latest_targets:
+                # Cleared while this tick was running; do not resurrect it.
+                return received_at
             self._latest_targets[component] = (
                 np.asarray(target, dtype=np.float64).copy(),
                 stamp,
@@ -527,6 +562,8 @@ class AgibotG2Adapter(RobotIOAdapter):
         if self._command_fault is not None:
             return
         with self._target_lock:
+            if self._idle:
+                return
             targets = {
                 component: (values.copy(), received_at)
                 for component, (values, received_at) in self._latest_targets.items()
@@ -797,6 +834,8 @@ class AgibotG2Adapter(RobotIOAdapter):
         # Do not call set_control_mode before servoing. CTRL_JOINT_POSITION makes
         # the servo calls succeed while the arms stay still.
         with self._lock:
+            if self._idle:
+                return
             if head is not None:
                 self._check_result("move_head_joint_servo", head_fn(head, period, False))
             names: List[str] = []

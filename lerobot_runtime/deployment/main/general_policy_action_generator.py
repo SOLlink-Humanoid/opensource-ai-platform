@@ -1660,7 +1660,179 @@ class GeneralPolicyActionGenerator(Node):
         super().__init__(node_name)
         record_startup_phase("node")
 
-        self.configs = load_and_validate_configs(robot_config_path, policy_config_path)
+        self._apply_loaded_configs(
+            load_and_validate_configs(robot_config_path, policy_config_path)
+        )
+        record_startup_phase("configs")
+
+        self._load_common_message_types()
+        self.robot_io = create_robot_adapter(self)
+        self.robot_io.load_message_types()
+        self._apply_motion_speed_from_policy()
+        record_startup_phase("message_types")
+
+        from cv_bridge import CvBridge
+
+        self.bridge = CvBridge()
+        record_startup_phase("cv_bridge")
+
+        # Latest state caches.
+        self.joint_state: Dict[RobotComponent, Optional[np.ndarray]] = {
+            RobotComponent.HEAD: None,
+            RobotComponent.LEFT_ARM: None,
+            RobotComponent.RIGHT_ARM: None,
+            RobotComponent.LEFT_HAND: None,
+            RobotComponent.RIGHT_HAND: None,
+        }
+        self.gripper_state: Dict[RobotComponent, float] = {
+            RobotComponent.LEFT_GRIPPER: 0.0,
+            RobotComponent.RIGHT_GRIPPER: 0.0,
+        }
+        self._gripper_command_bit: Dict[RobotComponent, int] = {
+            RobotComponent.LEFT_GRIPPER: 0,
+            RobotComponent.RIGHT_GRIPPER: 0,
+        }
+        self.aux_scalar_state: Dict[RobotComponent, Optional[float]] = {
+            RobotComponent.EXTERNAL_DATA: None,
+        }
+        self.images: Dict[RobotComponent, Optional[np.ndarray]] = {
+            RobotComponent.CAMERA_HEAD: None,
+            RobotComponent.CAMERA_HAND_LEFT: None,
+            RobotComponent.CAMERA_HAND_RIGHT: None,
+            RobotComponent.CAMERA_HEAD_DEPTH: None,
+            RobotComponent.CAMERA_HAND_LEFT_2: None,
+            RobotComponent.CAMERA_HAND_RIGHT_2: None,
+        }
+        self._image_received_at: Dict[RobotComponent, Optional[float]] = {
+            RobotComponent.CAMERA_HEAD: None,
+            RobotComponent.CAMERA_HAND_LEFT: None,
+            RobotComponent.CAMERA_HAND_RIGHT: None,
+            RobotComponent.CAMERA_HEAD_DEPTH: None,
+            RobotComponent.CAMERA_HAND_LEFT_2: None,
+            RobotComponent.CAMERA_HAND_RIGHT_2: None,
+        }
+        self._camera_callback_seen = set()
+        self._camera_ready_logged = set()
+        self._camera_callback_groups = []
+        self._camera_timing_lock = threading.Lock()
+        self._camera_timing = {
+            spec.component: {"count": 0, "total_ms": 0.0, "max_ms": 0.0}
+            for spec in self.image_specs
+        }
+        self._camera_timing_last_reset = time.perf_counter()
+
+        # ROS entities.
+        self.command_publishers: Dict[str, Any] = {}
+        self.ros_subscriptions = []
+        self.robot_io.setup_ros_interfaces()
+        self._setup_aux_scalar_interfaces()
+        self._setup_camera_interfaces()
+        record_startup_phase("ros_interfaces")
+
+        self.action_policy = None
+        self._model_load_error: Optional[BaseException] = None
+        self._model_load_event = threading.Event()
+        self._model_load_thread: Optional[threading.Thread] = None
+        self._async_model_load = bool(async_model_load)
+        if self._async_model_load:
+            self.get_logger().info("Starting policy model load in background")
+            self._model_load_thread = threading.Thread(
+                target=self._model_load_worker,
+                daemon=True,
+                name=f"{self.get_name()}_model_loader",
+            )
+            self._model_load_thread.start()
+            record_startup_phase("policy_load_started")
+        else:
+            self._load_policy_model()
+            self._model_load_event.set()
+            record_startup_phase("policy_agent")
+
+        self.action_queue = deque()
+        self.action_queue_lock = threading.Lock()
+        self._publish_cycle_lock = threading.Lock()
+        self._pending_chunk_splice: Optional[List[np.ndarray]] = None
+        self.last_action = None
+        self._actions_consumed_since_inference = 0
+        self._published_action_tick = 0
+        self.inference_running = False
+        self.publish_running = False
+
+        self._execution_running = False
+        self._inference_thread = None
+        self._policy_inference_thread = None
+        self._publish_thread = None
+        self._stop_requested = False
+        self._failed = False
+        self._failure_message = ""
+        self._current_task_status = ""
+        self._process_done = True
+        self._state_lock = threading.Lock()
+        self._start_time = 0.0
+        self._inference_start_time: Optional[float] = None
+        self._complete_check_eligible_time: Optional[float] = None
+        self._inference_count = 0
+        self._condition_progress = 0.0
+        self._joint_reached_settle_starts: Dict[int, Optional[float]] = {}
+        self._active_complete_conditions = self._parse_complete_conditions_from_policy()
+
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGINT, self._signal_handler)
+            signal.signal(signal.SIGTERM, self._signal_handler)
+
+        total_startup_ms = (time.perf_counter() - startup_started) * 1000.0
+        self.get_logger().info(
+            "Startup timing | "
+            + " ".join(f"{name}={elapsed_ms:.1f}ms" for name, elapsed_ms in startup_timings)
+            + f" total={total_startup_ms:.1f}ms"
+        )
+        self.get_logger().info("General policy action generator initialized")
+        self.get_logger().info(f"  Robot: {self.robot_config['robot_name']} ({self.adapter_name})")
+        self.get_logger().info(f"  Observation: {_component_names(self.state_order)}")
+        self.get_logger().info(f"  Action: {_component_names(self.action_order)}")
+        if self._dummy_motion_config.enabled:
+            if self._dummy_motion_components:
+                self.get_logger().info(
+                    "  Dummy motion: "
+                    f"{_component_names(self._dummy_motion_components)} "
+                    f"amp={self._dummy_motion_config.amplitude_deg:g}deg "
+                    f"period={self._dummy_motion_config.period_sec:g}s"
+                )
+            else:
+                self.get_logger().info(
+                    "  Dummy motion enabled, but no unused LEFT_ARM/RIGHT_ARM"
+                )
+        self.get_logger().info(f"  Inference mode: {self.inference_mode}")
+        for spec in self.image_specs:
+            self.get_logger().info(
+                f"  Image {spec.obs_key}: {_describe_image_preprocess(spec)}"
+            )
+        if self._max_image_age_s > 0:
+            self.get_logger().info(
+                f"  max_image_age_s: {self._max_image_age_s:.3f} "
+                "(stale camera frames fail inference)"
+            )
+        else:
+            self.get_logger().warning(
+                "  max_image_age_s: 0 (stale camera frame check disabled)"
+            )
+        if self._save_inference_images or self._save_all_inference_images:
+            mode = "all frames" if self._save_all_inference_images else "first frame"
+            self.get_logger().info(
+                f"  save_inference_images: {self._inference_image_log_dir} "
+                f"policy={self._policy_image_stem} mode={mode}"
+            )
+        if self._stream_inference_images:
+            self._start_inference_image_stream()
+
+    def _apply_loaded_configs(self, configs: LoadedConfigs) -> None:
+        """Derive every policy-dependent setting from the loaded JSON pair.
+
+        Called once by __init__. A policy session calls it again when it
+        switches policy inside one process, so nothing here may assume a
+        fresh node or touch ROS/robot I/O.
+        """
+        self.configs = configs
         self.robot_config = self.configs.robot
         self.policy_config = self.configs.policy
         self.adapter_name = self.robot_config["adapter"]
@@ -1830,167 +2002,6 @@ class GeneralPolicyActionGenerator(Node):
             )
         else:
             self._action_log = LerobotActionLog(enabled=True)
-        record_startup_phase("configs")
-
-        self._load_common_message_types()
-        self.robot_io = create_robot_adapter(self)
-        self.robot_io.load_message_types()
-        self._apply_motion_speed_from_policy()
-        record_startup_phase("message_types")
-
-        from cv_bridge import CvBridge
-
-        self.bridge = CvBridge()
-        record_startup_phase("cv_bridge")
-
-        # Latest state caches.
-        self.joint_state: Dict[RobotComponent, Optional[np.ndarray]] = {
-            RobotComponent.HEAD: None,
-            RobotComponent.LEFT_ARM: None,
-            RobotComponent.RIGHT_ARM: None,
-            RobotComponent.LEFT_HAND: None,
-            RobotComponent.RIGHT_HAND: None,
-        }
-        self.gripper_state: Dict[RobotComponent, float] = {
-            RobotComponent.LEFT_GRIPPER: 0.0,
-            RobotComponent.RIGHT_GRIPPER: 0.0,
-        }
-        self._gripper_command_bit: Dict[RobotComponent, int] = {
-            RobotComponent.LEFT_GRIPPER: 0,
-            RobotComponent.RIGHT_GRIPPER: 0,
-        }
-        self.aux_scalar_state: Dict[RobotComponent, Optional[float]] = {
-            RobotComponent.EXTERNAL_DATA: None,
-        }
-        self.images: Dict[RobotComponent, Optional[np.ndarray]] = {
-            RobotComponent.CAMERA_HEAD: None,
-            RobotComponent.CAMERA_HAND_LEFT: None,
-            RobotComponent.CAMERA_HAND_RIGHT: None,
-            RobotComponent.CAMERA_HEAD_DEPTH: None,
-            RobotComponent.CAMERA_HAND_LEFT_2: None,
-            RobotComponent.CAMERA_HAND_RIGHT_2: None,
-        }
-        self._image_received_at: Dict[RobotComponent, Optional[float]] = {
-            RobotComponent.CAMERA_HEAD: None,
-            RobotComponent.CAMERA_HAND_LEFT: None,
-            RobotComponent.CAMERA_HAND_RIGHT: None,
-            RobotComponent.CAMERA_HEAD_DEPTH: None,
-            RobotComponent.CAMERA_HAND_LEFT_2: None,
-            RobotComponent.CAMERA_HAND_RIGHT_2: None,
-        }
-        self._camera_callback_seen = set()
-        self._camera_ready_logged = set()
-        self._camera_callback_groups = []
-        self._camera_timing_lock = threading.Lock()
-        self._camera_timing = {
-            spec.component: {"count": 0, "total_ms": 0.0, "max_ms": 0.0}
-            for spec in self.image_specs
-        }
-        self._camera_timing_last_reset = time.perf_counter()
-
-        # ROS entities.
-        self.command_publishers: Dict[str, Any] = {}
-        self.ros_subscriptions = []
-        self.robot_io.setup_ros_interfaces()
-        self._setup_aux_scalar_interfaces()
-        self._setup_camera_interfaces()
-        record_startup_phase("ros_interfaces")
-
-        self.action_policy = None
-        self._model_load_error: Optional[BaseException] = None
-        self._model_load_event = threading.Event()
-        self._model_load_thread: Optional[threading.Thread] = None
-        self._async_model_load = bool(async_model_load)
-        if self._async_model_load:
-            self.get_logger().info("Starting policy model load in background")
-            self._model_load_thread = threading.Thread(
-                target=self._model_load_worker,
-                daemon=True,
-                name=f"{self.get_name()}_model_loader",
-            )
-            self._model_load_thread.start()
-            record_startup_phase("policy_load_started")
-        else:
-            self._load_policy_model()
-            self._model_load_event.set()
-            record_startup_phase("policy_agent")
-
-        self.action_queue = deque()
-        self.action_queue_lock = threading.Lock()
-        self._publish_cycle_lock = threading.Lock()
-        self._pending_chunk_splice: Optional[List[np.ndarray]] = None
-        self.last_action = None
-        self._actions_consumed_since_inference = 0
-        self._published_action_tick = 0
-        self.inference_running = False
-        self.publish_running = False
-
-        self._execution_running = False
-        self._inference_thread = None
-        self._policy_inference_thread = None
-        self._publish_thread = None
-        self._stop_requested = False
-        self._failed = False
-        self._failure_message = ""
-        self._current_task_status = ""
-        self._process_done = True
-        self._state_lock = threading.Lock()
-        self._start_time = 0.0
-        self._inference_start_time: Optional[float] = None
-        self._complete_check_eligible_time: Optional[float] = None
-        self._inference_count = 0
-        self._condition_progress = 0.0
-        self._joint_reached_settle_starts: Dict[int, Optional[float]] = {}
-        self._active_complete_conditions = self._parse_complete_conditions_from_policy()
-
-        if threading.current_thread() is threading.main_thread():
-            signal.signal(signal.SIGINT, self._signal_handler)
-            signal.signal(signal.SIGTERM, self._signal_handler)
-
-        total_startup_ms = (time.perf_counter() - startup_started) * 1000.0
-        self.get_logger().info(
-            "Startup timing | "
-            + " ".join(f"{name}={elapsed_ms:.1f}ms" for name, elapsed_ms in startup_timings)
-            + f" total={total_startup_ms:.1f}ms"
-        )
-        self.get_logger().info("General policy action generator initialized")
-        self.get_logger().info(f"  Robot: {self.robot_config['robot_name']} ({self.adapter_name})")
-        self.get_logger().info(f"  Observation: {_component_names(self.state_order)}")
-        self.get_logger().info(f"  Action: {_component_names(self.action_order)}")
-        if self._dummy_motion_config.enabled:
-            if self._dummy_motion_components:
-                self.get_logger().info(
-                    "  Dummy motion: "
-                    f"{_component_names(self._dummy_motion_components)} "
-                    f"amp={self._dummy_motion_config.amplitude_deg:g}deg "
-                    f"period={self._dummy_motion_config.period_sec:g}s"
-                )
-            else:
-                self.get_logger().info(
-                    "  Dummy motion enabled, but no unused LEFT_ARM/RIGHT_ARM"
-                )
-        self.get_logger().info(f"  Inference mode: {self.inference_mode}")
-        for spec in self.image_specs:
-            self.get_logger().info(
-                f"  Image {spec.obs_key}: {_describe_image_preprocess(spec)}"
-            )
-        if self._max_image_age_s > 0:
-            self.get_logger().info(
-                f"  max_image_age_s: {self._max_image_age_s:.3f} "
-                "(stale camera frames fail inference)"
-            )
-        else:
-            self.get_logger().warning(
-                "  max_image_age_s: 0 (stale camera frame check disabled)"
-            )
-        if self._save_inference_images or self._save_all_inference_images:
-            mode = "all frames" if self._save_all_inference_images else "first frame"
-            self.get_logger().info(
-                f"  save_inference_images: {self._inference_image_log_dir} "
-                f"policy={self._policy_image_stem} mode={mode}"
-            )
-        if self._stream_inference_images:
-            self._start_inference_image_stream()
 
     # ------------------------------------------------------------------
     # Setup helpers
@@ -2051,20 +2062,9 @@ class GeneralPolicyActionGenerator(Node):
             f"hz={self._stream_inference_images_hz:.1f}"
         )
 
-    def _load_policy_model(self) -> None:
-        from action_policy import PolicyAgent
-
-        model_path = _resolve_path(
-            str(self.policy_config["model_path"]),
-            self.configs.policy_path,
-        )
-        if not model_path.exists():
-            raise FileNotFoundError(f"Policy model not found: {model_path}")
-
-        self.get_logger().info(f"Loading policy from: {model_path}")
-        action_policy = PolicyAgent(
-            str(model_path),
-            camera_configs=[
+    def _policy_agent_kwargs(self) -> Dict[str, Any]:
+        return {
+            "camera_configs": [
                 (
                     spec.obs_key,
                     f"observation.images.{spec.obs_key}",
@@ -2074,12 +2074,29 @@ class GeneralPolicyActionGenerator(Node):
                 )
                 for spec in self.image_specs
             ],
-            profile_inference=self._profile_inference,
-            temporal_ensemble_device=self._temporal_ensemble_device,
-            cudnn_benchmark=self._cudnn_benchmark,
-            allow_tf32=self._allow_tf32,
-            fp16_autocast=self._fp16_autocast,
+            "profile_inference": self._profile_inference,
+            "temporal_ensemble_device": self._temporal_ensemble_device,
+            "cudnn_benchmark": self._cudnn_benchmark,
+            "allow_tf32": self._allow_tf32,
+            "fp16_autocast": self._fp16_autocast,
+        }
+
+    def _build_policy_agent(self, model_path: Path):
+        """Construct the PolicyAgent. A policy session overrides this to cache."""
+        from action_policy import PolicyAgent
+
+        self.get_logger().info(f"Loading policy from: {model_path}")
+        return PolicyAgent(str(model_path), **self._policy_agent_kwargs())
+
+    def _load_policy_model(self) -> None:
+        model_path = _resolve_path(
+            str(self.policy_config["model_path"]),
+            self.configs.policy_path,
         )
+        if not model_path.exists():
+            raise FileNotFoundError(f"Policy model not found: {model_path}")
+
+        action_policy = self._build_policy_agent(model_path)
         unused_trailing_action_dim = self._observation_only_external_data_dim()
         action_policy.validate_deployment_layout(
             expected_state_dim=sum(
