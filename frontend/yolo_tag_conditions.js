@@ -1017,6 +1017,32 @@ export function getYoloActiveTags() {
   return [...yoloActiveTags];
 }
 
+/** Distinct tag names from saved YOLO tag conditions (UI order). */
+export function getYoloConditionTagNames() {
+  const names = [];
+  const seen = new Set();
+  for (const cond of yoloTagConditions || []) {
+    const tag = String(cond?.tag_name || "").trim();
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(tag);
+  }
+  return names;
+}
+
+/** Condition tags that are defined but not currently active. */
+export function getYoloInactiveTags(activeTags) {
+  const source = Array.isArray(activeTags) ? activeTags : yoloActiveTags;
+  const activeSet = new Set(
+    source.map((tag) => String(tag || "").trim().toLowerCase()).filter(Boolean)
+  );
+  return getYoloConditionTagNames().filter(
+    (tag) => !activeSet.has(String(tag).trim().toLowerCase())
+  );
+}
+
 export function updateYoloActiveTagsFromDetections(detections, serverTags) {
   if (Array.isArray(serverTags)) {
     yoloActiveTags = serverTags;

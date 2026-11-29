@@ -3368,6 +3368,10 @@ body.panel-col-split-dragging * {
   box-shadow: 0 0 0 1px rgba(126, 184, 255, 0.14);
 }
 
+.lerobot-policy-item--yolo-recommended {
+  box-shadow: 0 0 0 1px rgba(126, 184, 255, 0.18);
+}
+
 .lerobot-policy-item-body {
   flex: 1;
   min-width: 0;
@@ -3488,6 +3492,11 @@ body.panel-col-split-dragging * {
 .lerobot-tag-map-list .openvla-phase-tag--yolo-live {
   border-color: color-mix(in srgb, #7eb8ff 70%, var(--border));
   background: color-mix(in srgb, #7eb8ff 22%, #131720);
+}
+
+.lerobot-tag-map-list .openvla-phase-tag--yolo-inactive {
+  border-color: color-mix(in srgb, #f87171 55%, var(--border));
+  background: color-mix(in srgb, #f87171 16%, #131720);
 }
 
 .lerobot-tag-map-tags-block {

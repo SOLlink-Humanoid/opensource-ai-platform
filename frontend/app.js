@@ -34,6 +34,7 @@ import {
   setYoloTagClassOptions,
   updateYoloActiveTagsFromDetections,
   getYoloActiveTags,
+  getYoloInactiveTags,
   yoloBoxOrientation,
 } from "./yolo_tag_conditions.js";
 
@@ -3801,9 +3802,16 @@ function lerobotPolicyRenderList() {
     ul.appendChild(li);
     return;
   }
+  const { bestIds, bestScore } = lerobotPolicyIdsAtBestYoloScore();
   for (const p of lerobotPolicyState.policies) {
+    const policyId = p.id;
     const li = document.createElement("li");
     li.className = "lerobot-policy-item";
+    if (bestIds.has(policyId)) {
+      li.classList.add("lerobot-policy-item--yolo-recommended");
+      const level = Math.min(4, Math.max(1, Math.abs(bestScore)));
+      li.classList.add(`lerobot-policy-item--yolo-match-${level}`);
+    }
     const body = document.createElement("div");
     body.className = "lerobot-policy-item-body";
     const title = document.createElement("p");
@@ -4088,6 +4096,11 @@ function lerobotPolicyTagsFor(policyId) {
   return normalizeOpenvlaTags(Array.isArray(raw) ? raw : []);
 }
 
+function yoloInactiveTagNamesForPolicyPick() {
+  const active = yoloActiveTagNamesForProfilePick();
+  return getYoloInactiveTags(active);
+}
+
 function lerobotPolicyTagYoloActiveSet() {
   const active = yoloActiveTagNamesForProfilePick();
   return new Set(
@@ -4095,15 +4108,58 @@ function lerobotPolicyTagYoloActiveSet() {
   );
 }
 
-function lerobotPolicyTagYoloMatchCount(tags) {
+function lerobotPolicyTagYoloInactiveSet() {
+  const inactive = yoloInactiveTagNamesForPolicyPick();
+  return new Set(
+    inactive.map((tag) => String(tag || "").trim().toLowerCase()).filter(Boolean)
+  );
+}
+
+/** +1 per policy tag that matches an active YOLO tag, −1 per match with inactive. */
+function scoreLerobotPolicyTagsAgainstYolo(tags) {
   const activeSet = lerobotPolicyTagYoloActiveSet();
-  if (!activeSet.size) return 0;
+  const inactiveSet = lerobotPolicyTagYoloInactiveSet();
+  if (!activeSet.size && !inactiveSet.size) return 0;
   let score = 0;
   for (const tag of tags) {
     const needle = String(tag || "").trim().toLowerCase();
-    if (needle && activeSet.has(needle)) score += 1;
+    if (!needle) continue;
+    if (activeSet.has(needle)) score += 1;
+    else if (inactiveSet.has(needle)) score -= 1;
   }
   return score;
+}
+
+function lerobotPolicyYoloScoresById() {
+  const scores = new Map();
+  for (const policy of lerobotPolicyState.policies || []) {
+    const id = policy?.id;
+    if (!id) continue;
+    scores.set(id, scoreLerobotPolicyTagsAgainstYolo(lerobotPolicyTagsFor(id)));
+  }
+  return scores;
+}
+
+/** Policy ids tied at the highest score (can be multiple). */
+function lerobotPolicyIdsAtBestYoloScore() {
+  const scores = lerobotPolicyYoloScoresById();
+  if (!scores.size) return { bestIds: new Set(), bestScore: null };
+  let bestScore = -Infinity;
+  for (const score of scores.values()) {
+    if (score > bestScore) bestScore = score;
+  }
+  if (!Number.isFinite(bestScore)) {
+    return { bestIds: new Set(), bestScore: null };
+  }
+  const minScore = Math.min(...scores.values());
+  if (bestScore === minScore) {
+    return { bestIds: new Set(), bestScore };
+  }
+  const bestIds = new Set();
+  for (const [id, score] of scores) {
+    if (score === bestScore) bestIds.add(id);
+  }
+  return { bestIds, bestScore };
 }
 
 function lerobotPolicyTagMapRender({ force = false } = {}) {
@@ -4129,16 +4185,21 @@ function lerobotPolicyTagMapRender({ force = false } = {}) {
     return;
   }
   const activeSet = lerobotPolicyTagYoloActiveSet();
+  const inactiveSet = lerobotPolicyTagYoloInactiveSet();
+  const { bestIds, bestScore } = lerobotPolicyIdsAtBestYoloScore();
   for (const policy of policies) {
     const policyId = policy.id;
     const tags = lerobotPolicyTagsFor(policyId);
-    const matchCount = lerobotPolicyTagYoloMatchCount(tags);
+    const yoloScore = scoreLerobotPolicyTagsAgainstYolo(tags);
 
     const li = document.createElement("li");
     li.className = "lerobot-tag-map-item";
     li.dataset.policyId = policyId;
-    if (matchCount > 0) {
-      const level = Math.min(4, matchCount);
+    if (bestIds.has(policyId)) {
+      const level = Math.min(4, Math.max(1, Math.abs(bestScore)));
+      li.classList.add(`lerobot-tag-map-item--yolo-match-${level}`);
+    } else if (yoloScore !== 0) {
+      const level = Math.min(4, Math.max(1, Math.abs(yoloScore)));
       li.classList.add(`lerobot-tag-map-item--yolo-match-${level}`);
     }
 
@@ -4148,10 +4209,10 @@ function lerobotPolicyTagMapRender({ force = false } = {}) {
     title.className = "lerobot-policy-name";
     title.textContent = policy.name || policyId;
     head.appendChild(title);
-    if (matchCount > 0) {
+    if (yoloScore !== 0) {
       const badge = document.createElement("span");
       badge.className = "lerobot-tag-map-match-badge";
-      badge.textContent = `YOLO 일치 ${matchCount}`;
+      badge.textContent = `YOLO 점수 ${yoloScore > 0 ? `+${yoloScore}` : yoloScore}`;
       head.appendChild(badge);
     }
     li.appendChild(head);
@@ -4179,6 +4240,8 @@ function lerobotPolicyTagMapRender({ force = false } = {}) {
         const lower = String(text).trim().toLowerCase();
         if (lower && activeSet.has(lower)) {
           chip.classList.add("openvla-phase-tag--yolo-live");
+        } else if (lower && inactiveSet.has(lower)) {
+          chip.classList.add("openvla-phase-tag--yolo-inactive");
         }
         const chipLabel = document.createElement("span");
         chipLabel.className = "openvla-phase-tag-label";
@@ -4219,6 +4282,7 @@ function lerobotPolicyTagMapRender({ force = false } = {}) {
 }
 
 function lerobotPolicyTagMapRefreshYoloHighlights() {
+  lerobotPolicyRenderList();
   const pane = lerobotPolicyTagMapEl("lerobot-pane-tags");
   if (!(pane instanceof HTMLElement) || pane.hidden) return;
   lerobotPolicyTagMapRender();
