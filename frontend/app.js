@@ -3883,7 +3883,7 @@ async function endPlannerTask(reason, { level = "info" } = {}) {
 
 /**
  * Task 시작: LeRobot 세션을 올리고 Phase 흐름을 돌린다 (OpenVLA 탐지 → 현재 Phase의
- * 동작 실행 → 움직임이 멎으면 다시 탐지). Stop 또는 실패까지 이어진다.
+ * 동작 실행 → 움직임이 멎으면 다시 탐지). Stop, 실패, 또는 마지막 Phase 완료까지 이어진다.
  */
 async function runPlannerTaskStart(sectionNum, { profileName = "" } = {}) {
   setPlannerTaskUiRunning(true);
@@ -3895,6 +3895,7 @@ async function runPlannerTaskStart(sectionNum, { profileName = "" } = {}) {
   lerobotTaskSession.startRequest = startLerobotTaskSession();
   let failure = "";
   let aborted = false;
+  let completed = false;
   try {
     const adapterId = await prepareOpenvlaForTaskStart(sectionNum);
     appendPlannerTaskLog(
@@ -3904,11 +3905,16 @@ async function runPlannerTaskStart(sectionNum, { profileName = "" } = {}) {
     const result = await runPlannerTaskFlow();
     aborted = result.aborted;
     failure = result.failure;
+    completed = result.completed === true;
   } catch (err) {
     failure = err?.message || String(err);
   }
   // Stop으로 끝났다면 Stop 버튼 쪽에서 Task를 종료한다.
   if (aborted) return;
+  if (completed) {
+    await endPlannerTask("마지막 Phase 완료 — Task 종료", { level: "ok" });
+    return;
+  }
   if (failure) appendPlannerTaskLog(failure, { level: "err" });
   await endPlannerTask("Task 중단 — Task 종료", { level: "err" });
 }

@@ -77,6 +77,15 @@ export function mainPhaseRows(rows) {
     .sort((a, b) => Number(a.number) - Number(b.number));
 }
 
+/** 프로필의 마지막 Phase (번호가 가장 큰 행). Phase가 둘 미만이면 null. */
+export function lastPhaseRow(rows) {
+  const numbered = (rows || []).filter(
+    (row) => row && typeof row === "object" && Number.isFinite(Number(row.number))
+  );
+  if (numbered.length < 2) return null;
+  return numbered.reduce((last, row) => (Number(row.number) > Number(last.number) ? row : last));
+}
+
 export function taskPhaseLabel(row) {
   if (!row) return "—";
   const n = Number(row.number);

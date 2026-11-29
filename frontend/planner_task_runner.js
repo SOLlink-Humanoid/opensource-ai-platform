@@ -1,10 +1,12 @@
 /**
  * Task 흐름: OpenVLA 탐지 → 현재 Phase 결정 → Phase가 바뀌었으면 그 Phase 카드의
- * 동작을 차례대로 실행 → 다시 탐지. Stop까지 반복한다.
+ * 동작을 차례대로 실행 → 다시 탐지. Stop, 실패, 또는 마지막 Phase 완료까지 반복한다.
  * 다시 탐지하는 시점은 LeRobot 움직임이 거의 멎었을 때, 그리고 Policy 실행 중 양팔이
  * 목표 자세에 수렴했을 때다. 목표 자세는 OpenVLA가 출력한 다음 Phase에 설정한 자세이며
  * (OpenVLA가 추론한 관절값은 쓰지 않는다), 양팔이 수렴 범위 안에 있는 동안에는 OpenVLA가
  * 다른 Phase를 출력할 때까지 REDETECT_GAP_MS 간격으로 계속 탐지한다.
+ * 완료: OpenVLA가 출력한 다음 Phase가 프로필의 마지막 Phase이고, 양팔이 그 Phase에 설정한
+ * 자세의 수렴 범위 안으로 들어오면 Task를 끝낸다.
  */
 
 import { formatOpenvlaResultPhaseText } from "./openvla_phase_display.js";
@@ -16,6 +18,7 @@ import {
 import {
   armTargetErrors,
   formatArmTargetErrors,
+  lastPhaseRow,
   resolveTaskPhase,
   taskPhaseLabel,
 } from "./planner_task_flow.js";
@@ -56,6 +59,10 @@ let taskRun = idleTaskRun();
  * targetWatch: 실행 중인 Policy의 목표 자세 수렴 감시 (없으면 null).
  * watchedGoalKey: 수렴 감시를 마지막으로 건 목표 Phase. 목표가 바뀔 때만 새로 건다.
  * poseJoints: Phase id → 그 Phase에 설정한 자세의 관절값 (읽지 못했으면 null).
+ * finish: 프로필의 마지막 Phase와 그 자세 { key, row, label, joints | null, away }. 첫 탐지 때
+ *   정한다 (undefined = 아직 정하지 않음, null = 마지막 Phase 없음). away 는 이 Task 동안
+ *   양팔이 그 자세의 수렴 범위 밖에 있었던 적이 있는지다: 시작 자세와 마지막 Phase 자세가
+ *   같은 프로필에서, 출발하기도 전에 완료로 보지 않기 위한 것이다.
  */
 function idleTaskRun() {
   return {
@@ -67,6 +74,7 @@ function idleTaskRun() {
     targetWatch: null,
     watchedGoalKey: "",
     poseJoints: new Map(),
+    finish: undefined,
   };
 }
 
@@ -210,7 +218,10 @@ async function startPolicy(policyId, step, signal) {
   };
 }
 
-/** Phase에 설정한 자세의 관절값. 읽을 수 없으면 null (Phase마다 한 번만 알린다). */
+/**
+ * Phase에 설정한 자세의 관절값. 읽을 수 없으면 null (Phase마다 한 번만 알린다).
+ * consequence: 읽지 못했을 때 로그에 덧붙이는, 그래서 무엇을 못 하게 되는지.
+ */
 async function phasePoseJoints(row) {
   const run = taskRun;
   const phaseId = String(row.id || "");
@@ -231,8 +242,7 @@ async function phasePoseJoints(row) {
   run.poseJoints.set(phaseId, joints);
   if (!joints) {
     appendPlannerTaskLog(
-      `${taskPhaseLabel(row)}에 설정한 자세를 읽을 수 없습니다 (${why}) — ` +
-        "이 Phase가 목표인 동안은 움직임이 멎을 때만 다시 탐지합니다",
+      `${taskPhaseLabel(row)}에 설정한 자세를 읽을 수 없습니다 (${why}) — 이 Phase가 목표인 동안은 움직임이 멎을 때만 다시 탐지합니다`,
       { level: "err" }
     );
   }
@@ -245,6 +255,29 @@ async function setGoalPhase(row) {
   const key = String(row.id || "");
   if (run.goal?.key === key) return;
   run.goal = { key, label: taskPhaseLabel(row), joints: await phasePoseJoints(row) };
+}
+
+/** 첫 탐지 때 프로필의 마지막 Phase와 그 자세를 정해 둔다 (Task 완료 판정에 쓴다). */
+async function ensureFinishPhase(phaseRows) {
+  const run = taskRun;
+  if (run.finish !== undefined) return;
+  const row = lastPhaseRow(phaseRows);
+  if (!row) {
+    run.finish = null;
+    return;
+  }
+  const label = taskPhaseLabel(row);
+  const joints = await phasePoseJoints(
+    row,
+    "마지막 Phase 자세에 도달해도 Task가 스스로 끝나지 않습니다 (Stop으로 종료)"
+  );
+  run.finish = { key: String(row.id || ""), row, label, joints, away: false };
+  if (!joints) return;
+  const limit = getPlannerTaskFlowSettings().converge_error_rad;
+  appendPlannerTaskLog(
+    `마지막 Phase: ${label} — OpenVLA 다음 Phase가 이 Phase이고 양팔이 그 자세의 ` +
+      `${limit} rad 이내로 들어오면 Task를 종료합니다`
+  );
 }
 
 /**
@@ -327,15 +360,18 @@ async function readJointPositions() {
 }
 
 /**
- * 다음 탐지 시점까지 기다린다. 둘 중 먼저 오는 쪽으로 돌아온다.
+ * 다음 탐지 시점까지 기다린다. 아래 중 먼저 오는 쪽으로 돌아온다.
  *  - 정지: 가장 빠른 관절의 속도가 기준보다 느린 상태가 유지 시간만큼 이어진다.
  *  - 수렴 (watchTarget 일 때만): 실행 중인 Policy가 관절을 움직였고, 양팔 각각의 목표 자세
  *    (목표 Phase에 설정한 자세) 오차가 수렴 범위 이하다. 범위 안에 있는 동안은 부를 때마다
  *    다시 일어나므로, 부르는 쪽이 minGapMs 로 탐지 간격을 둔다.
+ *  - 완료 (watchTarget 일 때만): 목표 Phase가 프로필의 마지막 Phase이고, 양팔이 이 Task 동안
+ *    그 자세의 수렴 범위 밖에 있다가 범위 안으로 들어왔다. 기다리는 시간 없이 바로 돌아온다.
  * gate 가 방금 시작한 Policy이면 명령이 나오기 시작하고 최소 실행 시간이 지난 뒤에만,
  * 아니면 minGapMs 가 지난 뒤에만 돌아온다.
  * @returns {Promise<{ reason: "still", speed: number } |
- *   { reason: "converged", errors: object, label: string, first: boolean }>}
+ *   { reason: "converged", errors: object, label: string, first: boolean } |
+ *   { reason: "finished", errors: object, label: string }>}
  */
 async function waitForRedetect(signal, { gate = null, minGapMs = 0, watchTarget = false } = {}) {
   const flow = getPlannerTaskFlowSettings();
@@ -359,6 +395,15 @@ async function waitForRedetect(signal, { gate = null, minGapMs = 0, watchTarget 
       }
     } else {
       failures = 0;
+      const finish = taskRun.finish;
+      const finishErrors = finish?.joints ? armTargetErrors(finish.joints, positions) : null;
+      if (finishErrors) {
+        if (finishErrors.worst > flow.converge_error_rad) {
+          finish.away = true;
+        } else if (watchTarget && finish.away && taskRun.goal?.key === finish.key) {
+          return { reason: "finished", errors: finishErrors, label: finish.label };
+        }
+      }
       const watch = watchTarget ? taskRun.targetWatch : null;
       if (watch) {
         watch.start ??= positions;
@@ -397,7 +442,8 @@ async function detect(signal) {
   deps.renderPlannerAfterOpenvla?.(openvla);
   throwIfAborted(signal);
   if (openvla?.error) throw new TaskFailure(`OpenVLA 오류: ${openvla.error}`);
-  const phaseRows = deps.getOpenvlaInferencePhaseRows?.() || [];
+const phaseRows = deps.getOpenvlaInferencePhaseRows?.() || [];
+  await ensureFinishPhase(phaseRows);
   const resolved = resolveTaskPhase(openvla, phaseRows);
   if (resolved.predictedRow) {
     await setGoalPhase(resolved.predictedRow);
@@ -532,6 +578,15 @@ async function runFlow(signal) {
       minGapMs: REDETECT_GAP_MS,
       watchTarget: true,
     });
+    if (wake.reason === "finished") {
+      appendPlannerTaskLog(
+        `마지막 ${wake.label} 자세에 수렴 (${formatArmTargetErrors(wake.errors)}) — ` +
+          "마지막 Phase까지 마쳤습니다",
+        { level: "ok" }
+      );
+      await stopRunningPolicy(signal, "마지막 Phase 완료");
+      return;
+    }
     if (wake.reason === "converged") {
       const errors = formatArmTargetErrors(wake.errors);
       appendPlannerTaskLog(
@@ -545,21 +600,24 @@ async function runFlow(signal) {
 }
 
 /**
- * Stop 또는 실패까지 흐름을 돌린다. 끝날 때 실행 중인 LeRobot Policy를 중지한다.
- * @returns {Promise<{ aborted: boolean, failure: string }>}
+ * Stop, 실패, 또는 마지막 Phase 완료까지 흐름을 돌린다. 끝날 때 실행 중인 LeRobot Policy를
+ * 중지한다. completed 는 마지막 Phase 자세에 수렴해서 스스로 끝났을 때만 true 다.
+ * @returns {Promise<{ aborted: boolean, failure: string, completed: boolean }>}
  */
 export async function runPlannerTaskFlow() {
   requireDeps();
   if (taskRun.active) {
-    return { aborted: false, failure: "이전 Task를 아직 정리하는 중입니다" };
+    return { aborted: false, failure: "이전 Task를 아직 정리하는 중입니다", completed: false };
   }
   const abort = new AbortController();
   taskRun = { ...idleTaskRun(), active: true, abort };
   let failure = "";
+  let completed = false;
   try {
     await initPlannerTaskRulesCache();
     setRuntimePhaseProfileForTask(deps.getOpenvlaInferenceProfileName?.() || "");
     await runFlow(abort.signal);
+    completed = true;
   } catch (err) {
     if (err?.name !== "AbortError") {
       failure = err instanceof TaskFailure ? err.message : `Task 오류: ${err?.message || err}`;
@@ -575,5 +633,6 @@ export async function runPlannerTaskFlow() {
     taskRun = idleTaskRun();
     await deps.lerobotPolicyLoad?.();
   }
-  return { aborted: abort.signal.aborted, failure };
+  const aborted = abort.signal.aborted;
+  return { aborted, failure, completed: completed && !aborted };
 }
