@@ -37,6 +37,52 @@
     "run_yellow_box_policy_3_20261121": [
       "big",
       "parcel"
+    ],
+    "big_box_policy_1": [
+      "big"
+    ],
+    "big_box_policy_2": [
+      "big",
+      "parcel"
+    ],
+    "big_box_policy_3": [
+      "big",
+      "parcel"
+    ],
+    "big_box_policy_3_(final)_20261129": [
+      "big",
+      "parcel"
+    ],
+    "big_box_policy_4": [
+      "big",
+      "parcel"
+    ],
+    "big_box_policy_5": [
+      "big",
+      "parcel"
+    ],
+    "small_box_policy_1": [
+      "small"
+    ],
+    "small_box_policy_2": [
+      "small",
+      "parcel"
+    ],
+    "small_box_policy_3": [
+      "small",
+      "parcel"
+    ],
+    "small_box_policy_3(final)_20261128": [
+      "small",
+      "parcel"
+    ],
+    "small_box_policy_4": [
+      "small",
+      "parcel"
+    ],
+    "small_box_policy_5": [
+      "small",
+      "parcel"
     ]
   }
 }

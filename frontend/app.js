@@ -1981,6 +1981,7 @@ function setLerobotSidePane(paneId) {
   const panes = {
     run: document.getElementById("lerobot-pane-run"),
     hands: document.getElementById("lerobot-pane-hands"),
+    tags: document.getElementById("lerobot-pane-tags"),
     settings: document.getElementById("lerobot-pane-settings"),
   };
   const tabs = document.querySelectorAll(".openvla-bookmark[data-lerobot-pane]");
@@ -2442,6 +2443,7 @@ function renderState(body) {
   if (openvlaInferenceAutoTag) {
     applyOpenvlaAutoProfileFromYoloIfNeeded();
   }
+  lerobotPolicyTagMapRefreshYoloHighlights();
   const openvlaLive = body.openvla ?? {};
   if (!openvlaBusy) {
     syncOpenvlaInferenceGate(openvlaLive);
@@ -3195,6 +3197,8 @@ const lerobotPolicyState = {
   runSettings: null,
   handPoseFiles: [],
   handMappings: {},
+  policyTagMappings: {},
+  maxPolicyTags: OPENVLA_MAX_PROFILE_TAGS,
 };
 
 function lerobotMergeRunDefaults(defaults, saved) {
@@ -3792,6 +3796,7 @@ async function lerobotPolicyLoad() {
     lerobotPolicyState.runningPolicy = st.policy || "";
     lerobotPolicyRenderList();
     void lerobotHandMapLoad();
+    void lerobotPolicyTagMapLoad();
     if (lerobotPolicyState.running) {
       lerobotPolicyStartPoll();
     } else lerobotPolicyStopPoll();
@@ -3998,8 +4003,271 @@ function lerobotConfirmRunWithoutHandMapping(policyId) {
   );
 }
 
+function lerobotPolicyTagMapEl(id) {
+  return document.getElementById(id);
+}
+
+function lerobotPolicyTagMapSetError(message) {
+  const el = lerobotPolicyTagMapEl("lerobot-tag-map-error");
+  if (!el) return;
+  const text = String(message || "").trim();
+  el.hidden = !text;
+  el.textContent = text;
+}
+
+function lerobotPolicyTagsFor(policyId) {
+  const raw = lerobotPolicyState.policyTagMappings?.[policyId];
+  return normalizeOpenvlaTags(Array.isArray(raw) ? raw : []);
+}
+
+function lerobotPolicyTagYoloActiveSet() {
+  const active = yoloActiveTagNamesForProfilePick();
+  return new Set(
+    active.map((tag) => String(tag || "").trim().toLowerCase()).filter(Boolean)
+  );
+}
+
+function lerobotPolicyTagYoloMatchCount(tags) {
+  const activeSet = lerobotPolicyTagYoloActiveSet();
+  if (!activeSet.size) return 0;
+  let score = 0;
+  for (const tag of tags) {
+    const needle = String(tag || "").trim().toLowerCase();
+    if (needle && activeSet.has(needle)) score += 1;
+  }
+  return score;
+}
+
+function lerobotPolicyTagMapRender({ force = false } = {}) {
+  const list = lerobotPolicyTagMapEl("lerobot-tag-map-list");
+  if (!list) return;
+  if (
+    !force &&
+    list.contains(document.activeElement) &&
+    document.activeElement instanceof HTMLInputElement &&
+    document.activeElement.classList.contains("lerobot-policy-tag-input")
+  ) {
+    return;
+  }
+  list.innerHTML = "";
+  const policies = lerobotPolicyState.policies || [];
+  const maxTags =
+    Number(lerobotPolicyState.maxPolicyTags) || OPENVLA_MAX_PROFILE_TAGS;
+  if (!policies.length) {
+    const li = document.createElement("li");
+    li.className = "lerobot-policy-empty";
+    li.textContent = "models/LeRobot 에 체크포인트가 없습니다.";
+    list.appendChild(li);
+    return;
+  }
+  const activeSet = lerobotPolicyTagYoloActiveSet();
+  for (const policy of policies) {
+    const policyId = policy.id;
+    const tags = lerobotPolicyTagsFor(policyId);
+    const matchCount = lerobotPolicyTagYoloMatchCount(tags);
+
+    const li = document.createElement("li");
+    li.className = "lerobot-tag-map-item";
+    li.dataset.policyId = policyId;
+    if (matchCount > 0) {
+      const level = Math.min(4, matchCount);
+      li.classList.add(`lerobot-tag-map-item--yolo-match-${level}`);
+    }
+
+    const head = document.createElement("div");
+    head.className = "lerobot-tag-map-item-head";
+    const title = document.createElement("p");
+    title.className = "lerobot-policy-name";
+    title.textContent = policy.name || policyId;
+    head.appendChild(title);
+    if (matchCount > 0) {
+      const badge = document.createElement("span");
+      badge.className = "lerobot-tag-map-match-badge";
+      badge.textContent = `YOLO 일치 ${matchCount}`;
+      head.appendChild(badge);
+    }
+    li.appendChild(head);
+
+    const block = document.createElement("div");
+    block.className = "lerobot-tag-map-tags-block openvla-phase-tags-block";
+
+    const row = document.createElement("div");
+    row.className = "openvla-phase-tags-row";
+    const label = document.createElement("span");
+    label.className = "openvla-phase-tags-label";
+    label.textContent = "태그";
+    const wrap = document.createElement("div");
+    wrap.className = "openvla-phase-tags";
+    wrap.dataset.policyId = policyId;
+    if (!tags.length) {
+      const empty = document.createElement("p");
+      empty.className = "openvla-phase-tags-empty";
+      empty.textContent = "태그 없음";
+      wrap.appendChild(empty);
+    } else {
+      for (const text of tags) {
+        const chip = document.createElement("span");
+        chip.className = "openvla-phase-tag";
+        const lower = String(text).trim().toLowerCase();
+        if (lower && activeSet.has(lower)) {
+          chip.classList.add("openvla-phase-tag--yolo-live");
+        }
+        const chipLabel = document.createElement("span");
+        chipLabel.className = "openvla-phase-tag-label";
+        chipLabel.textContent = text;
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "openvla-phase-tag-remove";
+        removeBtn.dataset.tag = text;
+        removeBtn.dataset.policyId = policyId;
+        removeBtn.setAttribute("aria-label", `태그 ${text} 삭제`);
+        removeBtn.textContent = "×";
+        chip.appendChild(chipLabel);
+        chip.appendChild(removeBtn);
+        wrap.appendChild(chip);
+      }
+    }
+    row.appendChild(label);
+    row.appendChild(wrap);
+    block.appendChild(row);
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "openvla-phase-tag-input lerobot-policy-tag-input";
+    input.dataset.policyId = policyId;
+    input.maxLength = 48;
+    input.spellcheck = false;
+    const full = tags.length >= maxTags;
+    input.disabled = full;
+    input.placeholder = full
+      ? `태그는 최대 ${maxTags}개까지 추가할 수 있습니다`
+      : `태그 입력 후 Enter (최대 ${maxTags}개)`;
+    input.setAttribute("aria-label", `${policy.name || policyId} 태그 입력`);
+    block.appendChild(input);
+
+    li.appendChild(block);
+    list.appendChild(li);
+  }
+}
+
+function lerobotPolicyTagMapRefreshYoloHighlights() {
+  const pane = lerobotPolicyTagMapEl("lerobot-pane-tags");
+  if (!(pane instanceof HTMLElement) || pane.hidden) return;
+  lerobotPolicyTagMapRender();
+}
+
+async function lerobotPolicyTagMapLoad() {
+  try {
+    const data = await lerobotPolicyFetch("/api/lerobot/tag-mappings");
+    lerobotPolicyState.policyTagMappings = data.tags_by_policy || {};
+    if (data.max_tags != null) {
+      lerobotPolicyState.maxPolicyTags = Number(data.max_tags) || OPENVLA_MAX_PROFILE_TAGS;
+    }
+    lerobotPolicyTagMapSetError("");
+    lerobotPolicyTagMapRender();
+  } catch (err) {
+    lerobotPolicyTagMapSetError(err.message || String(err));
+    lerobotPolicyTagMapRender();
+  }
+}
+
+async function lerobotPolicyTagMapSave(policyId, tags, previousSnapshot) {
+  const previous = Array.isArray(previousSnapshot)
+    ? [...previousSnapshot]
+    : [...lerobotPolicyTagsFor(policyId)];
+  const normalized = normalizeOpenvlaTags(tags);
+  try {
+    const data = await lerobotPolicyFetch("/api/lerobot/tag-mappings", {
+      method: "PUT",
+      body: JSON.stringify({ policy: policyId, tags: normalized }),
+    });
+    lerobotPolicyState.policyTagMappings = data.tags_by_policy || {};
+    if (data.max_tags != null) {
+      lerobotPolicyState.maxPolicyTags = Number(data.max_tags) || OPENVLA_MAX_PROFILE_TAGS;
+    }
+    lerobotPolicyTagMapSetError("");
+    lerobotPolicyTagMapRender({ force: true });
+  } catch (err) {
+    lerobotPolicyState.policyTagMappings = {
+      ...lerobotPolicyState.policyTagMappings,
+      [policyId]: previous,
+    };
+    lerobotPolicyTagMapSetError(err.message || String(err));
+    lerobotPolicyTagMapRender({ force: true });
+  }
+}
+
+function lerobotPolicyTagMapAdd(policyId, raw) {
+  const text = String(raw || "").trim();
+  if (!text) return;
+  const maxTags =
+    Number(lerobotPolicyState.maxPolicyTags) || OPENVLA_MAX_PROFILE_TAGS;
+  const tags = lerobotPolicyTagsFor(policyId);
+  if (tags.length >= maxTags) {
+    lerobotPolicyTagMapSetError(`태그는 최대 ${maxTags}개까지 추가할 수 있습니다.`);
+    return;
+  }
+  if (tags.includes(text)) {
+    lerobotPolicyTagMapSetError(`이미 있는 태그: ${text}`);
+    return;
+  }
+  lerobotPolicyTagMapSetError("");
+  const previous = [...tags];
+  const next = [...tags, text];
+  lerobotPolicyState.policyTagMappings = {
+    ...lerobotPolicyState.policyTagMappings,
+    [policyId]: next,
+  };
+  lerobotPolicyTagMapRender({ force: true });
+  void lerobotPolicyTagMapSave(policyId, next, previous);
+}
+
+function lerobotPolicyTagMapRemove(policyId, tag) {
+  const key = String(tag || "").trim();
+  if (!key) return;
+  const previous = lerobotPolicyTagsFor(policyId);
+  const tags = previous.filter((item) => item !== key);
+  lerobotPolicyTagMapSetError("");
+  lerobotPolicyState.policyTagMappings = {
+    ...lerobotPolicyState.policyTagMappings,
+    [policyId]: tags,
+  };
+  lerobotPolicyTagMapRender({ force: true });
+  void lerobotPolicyTagMapSave(policyId, tags, previous);
+}
+
+function bindLerobotPolicyTagMap() {
+  const list = lerobotPolicyTagMapEl("lerobot-tag-map-list");
+  if (!list || list.dataset.bound === "1") return;
+  list.dataset.bound = "1";
+  list.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const btn = target.closest(".openvla-phase-tag-remove");
+    if (!btn) return;
+    event.preventDefault();
+    const policyId = btn.dataset.policyId;
+    const tag = btn.dataset.tag;
+    if (!policyId || !tag) return;
+    lerobotPolicyTagMapRemove(policyId, tag);
+  });
+  list.addEventListener("keydown", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    if (!target.classList.contains("lerobot-policy-tag-input")) return;
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const policyId = target.dataset.policyId;
+    if (!policyId) return;
+    const value = target.value;
+    target.value = "";
+    lerobotPolicyTagMapAdd(policyId, value);
+  });
+}
+
 function initLerobotPolicyPanel() {
   bindLerobotRunSettingsForm();
+  bindLerobotPolicyTagMap();
   const refreshBtn = lerobotPolicyEl("lerobot-policy-refresh");
   if (refreshBtn) refreshBtn.addEventListener("click", () => void lerobotPolicyLoad());
   const targetsDetails = lerobotPolicyEl("lerobot-targets-details");

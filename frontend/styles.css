@@ -3287,13 +3287,17 @@ body.panel-col-split-dragging * {
 .lerobot-policy-list {
   list-style: none;
   margin: 0.5rem 0 0;
-  padding: 0;
+  padding: 0 0.45rem 0 0;
   flex: 1;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  box-sizing: border-box;
 }
 
 .lerobot-policy-item {
@@ -3371,10 +3375,30 @@ body.panel-col-split-dragging * {
   padding: 0.5rem;
 }
 
-.lerobot-pane-tags {
+.openvla-side-pane.lerobot-pane-tags,
+.openvla-side-pane.lerobot-pane-hands {
+  overflow: hidden;
+}
+
+.lerobot-pane-tags,
+.lerobot-pane-hands {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.lerobot-pane-hands .lerobot-policy-error,
+.lerobot-pane-tags .lerobot-policy-error {
+  flex: 0 0 auto;
+}
+
+.lerobot-tag-map-list,
+.lerobot-hand-map-list {
+  flex: 1 1 auto;
+  margin-top: 0;
+  min-height: 0;
 }
 
 .lerobot-tag-map-list .lerobot-tag-map-item {
@@ -3439,25 +3463,18 @@ body.panel-col-split-dragging * {
 }
 
 .lerobot-tag-map-tags-block .openvla-phase-tags-row {
-  align-items: flex-start;
+  align-items: center;
   padding: 0 0.35rem;
 }
 
 .lerobot-tag-map-tags-block .openvla-phase-tags {
   flex: 1 1 auto;
   min-width: 0;
+  margin-top: -3px;
 }
 
-.lerobot-pane-hands {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  min-height: 0;
-}
-
-.lerobot-hand-map-list {
-  flex: 1 1 auto;
-  margin-top: 0;
+.lerobot-tag-map-tags-block .openvla-phase-tags-empty {
+  line-height: 1.25;
 }
 
 .lerobot-hand-map-item {
