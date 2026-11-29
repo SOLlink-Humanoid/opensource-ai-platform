@@ -8,10 +8,12 @@ import {
   clearOpenvlaPhasePartErrors,
   renderOpenvlaPhasePartErrorValues,
 } from "./openvla_part_errors.js";
+import { resolveTaskPhase } from "./planner_task_flow.js";
 import { matchPlannerTaskPolicy } from "./planner_task_match.js";
 import {
   getEffectivePlannerRules,
   policyDisplayName,
+  setPlannerCurrentPhase,
 } from "./planner_task_settings.js";
 import { getYoloActiveTags } from "./yolo_tag_conditions.js";
 
@@ -84,7 +86,8 @@ function renderPlannerYolo(yolo) {
   root.appendChild(wrap);
 }
 
-function renderPlannerLerobotPolicyMatch({ yolo, openvla, phaseRows, phaseProfile }) {
+/** 현재 Phase(다음 Phase의 바로 앞 Phase)가 실행하도록 설정된 LeRobot Policy. */
+function renderPlannerLerobotPolicyMatch({ openvla, phaseRows }) {
   const root = document.getElementById("planner-lerobot-match");
   if (!(root instanceof HTMLElement)) return;
 
@@ -97,13 +100,7 @@ function renderPlannerLerobotPolicyMatch({ yolo, openvla, phaseRows, phaseProfil
     return;
   }
 
-  const match = matchPlannerTaskPolicy(rules, {
-    yolo,
-    openvla,
-    phaseRows,
-    phaseProfile,
-  });
-  const policyId = match?.policyId ? String(match.policyId) : "";
+  const policyId = matchPlannerTaskPolicy(rules, { openvla, phaseRows }).policyId;
 
   root.dataset.policyId = policyId;
   root.classList.toggle("is-match", Boolean(policyId));
@@ -132,13 +129,33 @@ function renderPlannerOpenvlaInferenceSection(sectionId) {
   el.textContent = text ? `Section ${text}` : "—";
 }
 
-function renderPlannerOpenvlaPhaseBlock(openvla, phaseRows) {
+/**
+ * OpenVLA가 출력한 다음 Phase에 도달하기 전까지는 그 앞 Phase가 현재 Phase다.
+ * Task 실행 패널의 "현재 Phase"와 Phase 연동 설정의 카드를 함께 하이라이트한다.
+ */
+function renderPlannerCurrentPhase(openvla, rows, phaseProfile) {
+  const current = resolveTaskPhase(openvla, rows).current;
+  const el = document.getElementById("planner-current-phase");
+  if (el instanceof HTMLElement) {
+    el.classList.toggle("is-active", Boolean(current));
+    if (current) {
+      const name = String(current.description || "").trim() || "(unknown phase)";
+      el.textContent = `${current.number} - ${name}`;
+    } else {
+      el.textContent = "—";
+    }
+  }
+  setPlannerCurrentPhase(phaseProfile, current?.id);
+}
+
+function renderPlannerOpenvlaPhaseBlock(openvla, phaseRows, phaseProfile) {
   const phaseEl = document.getElementById("planner-predicted-phase");
   if (!phaseEl) return;
 
   const rows = phaseRows ?? [];
   const hasResult = openvlaHasResultPhase(openvla);
   applyOpenvlaResultPhaseDisplay(phaseEl, openvla, rows, hasResult);
+  renderPlannerCurrentPhase(openvla, rows, phaseProfile);
 
   if (!hasResult) {
     clearOpenvlaPhasePartErrors(PLANNER_OPENVLA_ERR_PREFIX);
@@ -184,12 +201,12 @@ function renderOpenvlaInference(openvla, phaseRows, phaseProfile, inferenceSecti
 
   if (!openvla?.ready) {
     if (grid) grid.hidden = true;
-    renderPlannerOpenvlaPhaseBlock(openvla, phaseRows);
+    renderPlannerOpenvlaPhaseBlock(openvla, phaseRows, phaseProfile);
     return;
   }
 
   if (grid) grid.hidden = false;
-  renderPlannerOpenvlaPhaseBlock(openvla, phaseRows);
+  renderPlannerOpenvlaPhaseBlock(openvla, phaseRows, phaseProfile);
 }
 
 export function renderPlannerPanel(body) {
@@ -200,7 +217,7 @@ export function renderPlannerPanel(body) {
   const yolo = body.yolo ?? {};
   renderPlannerYolo(yolo);
   renderOpenvlaInference(openvla, phaseRows, phaseProfile, inferenceSection);
-  renderPlannerLerobotPolicyMatch({ yolo, openvla, phaseRows, phaseProfile });
+  renderPlannerLerobotPolicyMatch({ openvla, phaseRows });
 }
 
 function setPlannerSidePane(paneId) {

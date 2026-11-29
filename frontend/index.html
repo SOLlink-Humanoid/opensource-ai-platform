@@ -896,6 +896,10 @@
                     <div class="planner-inference-grid" id="planner-inference-grid" hidden>
                       <dl class="openvla-result-metrics planner-openvla-phase-metrics">
                         <div class="openvla-metric-row planner-openvla-phase-row">
+                          <dt>현재 Phase</dt>
+                          <dd id="planner-current-phase" class="planner-current-phase">—</dd>
+                        </div>
+                        <div class="openvla-metric-row planner-openvla-phase-row">
                           <dt>다음 Phase</dt>
                           <dd id="planner-predicted-phase">—</dd>
                         </div>
@@ -1015,6 +1019,53 @@
                   hidden
                 >
                   <div class="planner-settings-stack">
+                    <div class="planner-card planner-task-flow-card">
+                      <p class="panel-group-title planner-label">OpenVLA 재탐지 조건</p>
+                      <hr class="planner-card-divider" />
+                      <div class="planner-task-flow-grid">
+                        <label class="planner-task-rule-field">
+                          <span class="planner-sublabel">정지로 보는 관절 속도 (rad/s)</span>
+                          <input
+                            type="number"
+                            data-flow-field="still_speed_rad_s"
+                            min="0.001"
+                            max="0.5"
+                            step="0.001"
+                          />
+                        </label>
+                        <label class="planner-task-rule-field">
+                          <span class="planner-sublabel">정지 유지 시간 (초)</span>
+                          <input
+                            type="number"
+                            data-flow-field="still_hold_sec"
+                            min="0.2"
+                            max="30"
+                            step="0.1"
+                          />
+                        </label>
+                        <label class="planner-task-rule-field">
+                          <span class="planner-sublabel">Policy 시작 후 최소 실행 시간 (초)</span>
+                          <input
+                            type="number"
+                            data-flow-field="policy_min_run_sec"
+                            min="0"
+                            max="120"
+                            step="0.5"
+                          />
+                        </label>
+                        <label class="planner-task-rule-field">
+                          <span class="planner-sublabel">목표 자세 수렴 범위 (rad)</span>
+                          <input
+                            type="number"
+                            data-flow-field="converge_error_rad"
+                            min="0.01"
+                            max="20"
+                            step="0.05"
+                            title="LeRobot Policy 실행 중 양팔 각각의 관절 오차 합이 이 값 이하가 되면 OpenVLA가 한 번 다시 탐지합니다"
+                          />
+                        </label>
+                      </div>
+                    </div>
                     <div class="planner-card planner-task-settings-card">
                       <div class="planner-task-profile-group">
                         <div
@@ -1073,10 +1124,16 @@
           class="planner-task-section-dialog-step"
           hidden
         >
-          <p
-            id="planner-task-section-adapter-preview"
-            class="planner-task-section-adapter-preview"
-          ></p>
+          <div class="planner-task-section-preview">
+            <p
+              id="planner-task-section-adapter-preview"
+              class="planner-task-section-adapter-preview"
+            ></p>
+            <p
+              id="planner-task-section-profile-preview"
+              class="planner-task-section-adapter-preview planner-task-section-profile-preview"
+            ></p>
+          </div>
           <div class="planner-task-section-dialog-actions planner-task-section-dialog-actions--row">
             <button type="button" class="btn-primary" id="planner-task-section-confirm">
               확인

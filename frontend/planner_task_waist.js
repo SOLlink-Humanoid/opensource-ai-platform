@@ -44,7 +44,7 @@ export async function applyTaskWaistStep(step, rule, { apiPost, signal }) {
     return { skipped: true };
   }
   const speedRaw = Number(step?.waist_speed);
-  const speed = Number.isFinite(speedRaw) ? Math.min(2, Math.max(0.01, speedRaw)) : 0.05;
+  const speed = Number.isFinite(speedRaw) ? Math.min(2, Math.max(0.01, speedRaw)) : 0.1;
   const label =
     mode === "partial"
       ? `partial · ${step.waist_pose_name || "—"}`

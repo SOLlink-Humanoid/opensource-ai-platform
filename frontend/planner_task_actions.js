@@ -1,7 +1,6 @@
-/** Task 규칙의 실행 단계(허리 · LeRobot Policy) 정규화·실행. */
+/** Phase 카드의 실행 동작(허리 · OpenVLA Adapter · LeRobot Policy) 정규화·순차 실행. */
 
 import { appendPlannerTaskLog, appendPlannerTaskStage } from "./planner_task_log.js";
-import { applyTaskWaistStep } from "./planner_task_waist.js";
 
 export const ACTION_KINDS = {
   waist: "허리 이동",
@@ -15,9 +14,11 @@ function newActionId() {
     : `act-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+const POLICY_MOTION_SPEED_DEFAULT = 0.01;
+
 export function defaultActionStep(kind) {
   const token = String(kind || "").trim();
-  return {
+  const step = {
     id: newActionId(),
     kind: token,
     policy_id: "",
@@ -25,8 +26,12 @@ export function defaultActionStep(kind) {
     waist_mode: token === "waist" ? "partial" : "",
     waist_partial_file: "",
     waist_pose_name: "",
-    waist_speed: 0.05,
+    waist_speed: 0.1,
   };
+  if (token === "lerobot_policy") {
+    step.motion_speed = POLICY_MOTION_SPEED_DEFAULT;
+  }
+  return step;
 }
 
 export function normalizeActions(rule) {
@@ -53,7 +58,7 @@ export function normalizeActions(rule) {
       waist_mode: waist,
       waist_partial_file: String(rule.waist_partial_file || ""),
       waist_pose_name: String(rule.waist_pose_name || ""),
-      waist_speed: Number(rule.waist_speed) || 0.05,
+      waist_speed: Number(rule.waist_speed) || 0.1,
     });
   }
   const policy = String(rule.policy_id || "").trim();
@@ -96,15 +101,19 @@ function policyStepReady(step) {
   );
 }
 
-export function ruleHasRunnableActions(rule) {
-  const steps = normalizeActions(rule);
-  return steps.some((step) => {
+/** 필요한 값이 모두 채워져 실제로 실행할 수 있는 동작만, 설정한 순서대로. */
+export function runnableActionSteps(rule) {
+  return normalizeActions(rule).filter((step) => {
     const kind = String(step.kind || "");
     if (kind === "waist") return waistStepReady(step);
     if (kind === "openvla_adapter") return adapterStepReady(step);
     if (kind === "lerobot_policy") return policyStepReady(step);
     return false;
   });
+}
+
+export function ruleHasRunnableActions(rule) {
+  return runnableActionSteps(rule).length > 0;
 }
 
 export function primaryPolicyIdFromRule(rule) {
@@ -116,117 +125,58 @@ export function primaryPolicyIdFromRule(rule) {
   return "";
 }
 
-export function ruleExecutionSignature(rule, ruleIndex) {
-  const steps = normalizeActions(rule);
-  const parts = steps.map((step) => {
-    const kind = String(step.kind || "");
-    if (kind === "openvla_adapter") {
-      return `a:${step.section}`;
-    }
-    if (kind === "lerobot_policy") {
-      return `p:${step.policy_id}`;
-    }
-    if (kind === "waist") {
-      return [
-        "w",
-        step.waist_mode,
-        step.waist_partial_file,
-        step.waist_pose_name,
-        step.waist_speed,
-      ].join(":");
-    }
-    return `?:${step.id}`;
-  });
-  return `${ruleIndex}|${rule?.id || ""}|${parts.join(">")}`;
-}
-
-export function describeActionStepsBrief(rule) {
-  const steps = normalizeActions(rule);
-  if (!steps.length) return "실행 단계 없음";
-  return steps
-    .map((step, i) => {
-      const kind = String(step.kind || "");
-      if (kind === "openvla_adapter") {
-        const sec = String(step.section || "").trim();
-        return `${i + 1}. Adapter ${sec || "—"}`;
-      }
-      if (kind === "lerobot_policy") {
-        const id = String(step.policy_id || "").trim();
-        return `${i + 1}. Policy ${id || "—"}`;
-      }
-      if (kind === "waist") {
-        const mode = String(step.waist_mode || "");
-        if (mode === "partial") {
-          return `${i + 1}. 허리 ${step.waist_pose_name || "—"}`;
-        }
-        if (mode === "phase") {
-          return `${i + 1}. 허리(Phase pose)`;
-        }
-        return `${i + 1}. 허리`;
-      }
-      return `${i + 1}. —`;
-    })
-    .join(" → ");
-}
-
-export async function executeTaskRuleActions(
-  rule,
-  { apiPost, signal, ensurePolicy, currentPolicyId }
-) {
-  const steps = normalizeActions(rule).filter((step) => {
-    const kind = String(step.kind || "");
-    if (kind === "waist") return waistStepReady(step);
-    if (kind === "openvla_adapter") return adapterStepReady(step);
-    if (kind === "lerobot_policy") return policyStepReady(step);
-    return false;
-  });
-
-  let policyId = String(currentPolicyId || "");
-  let stepNo = 0;
-
-  for (const step of steps) {
-    stepNo += 1;
-    if (signal?.aborted) {
-      throw new DOMException("aborted", "AbortError");
-    }
-    const kind = String(step.kind || "");
-    if (kind === "waist") {
-      appendPlannerTaskStage("실행", `단계 ${stepNo}/${steps.length} — 허리 이동`);
-      const waistRes = await applyTaskWaistStep(step, rule, { apiPost, signal });
-      if (waistRes?.ok === false) {
-        return { ok: false, policyId: "" };
-      }
-      continue;
-    }
-    if (kind === "openvla_adapter") {
-      const section = String(step.section || "").trim();
-      appendPlannerTaskStage(
-        "실행",
-        `단계 ${stepNo}/${steps.length} — OpenVLA Section ${section}`
-      );
-      try {
-        await apiPost("/api/openvla/section", { section });
-        appendPlannerTaskLog(`OpenVLA Section → ${section}`, { level: "ok" });
-      } catch (err) {
-        appendPlannerTaskLog(`Section 변경 실패: ${err?.message || err}`, { level: "err" });
-        return { ok: false, policyId: "" };
-      }
-      continue;
-    }
-    if (kind === "lerobot_policy") {
-      const nextId = String(step.policy_id || "").trim();
-      appendPlannerTaskStage(
-        "실행",
-        `단계 ${stepNo}/${steps.length} — LeRobot Policy ${nextId}`
-      );
-      policyId = await ensurePolicy(nextId, policyId, signal);
-      if (!policyId) {
-        return { ok: false, policyId: "" };
-      }
-      continue;
-    }
+/**
+ * 카드의 동작을 위에서부터 차례대로 실행한다. 로봇을 움직이는 일은 모두 hooks 가 한다.
+ *
+ * hooks:
+ *   moveWaist(step, rule) → boolean        허리 이동이 끝나면 true
+ *   applySection(section) → boolean        OpenVLA Adapter 변경
+ *   startPolicy(policyId, step) → gate | null    LeRobot Policy 시작 (실패 시 null)
+ *   finishPolicy(gate)                     움직임이 멎을 때까지 기다린 뒤 Policy 중지
+ *   onStep(step | null)                    지금 실행 중인 동작 표시
+ *
+ * LeRobot Policy 뒤에 동작이 더 있으면 그 Policy가 끝난 뒤(finishPolicy) 다음으로 넘어간다.
+ * 마지막 동작이 LeRobot Policy 이면 실행 중인 채로 두고 그 gate 를 돌려준다.
+ *
+ * @returns {Promise<{ ok: boolean, gate: object | null }>}
+ */
+export async function executeTaskRuleActions(rule, { signal, hooks }) {
+  const steps = runnableActionSteps(rule);
+  const skipped = normalizeActions(rule).length - steps.length;
+  if (skipped > 0) {
+    appendPlannerTaskLog(`값이 비어 있는 동작 ${skipped}개는 건너뜁니다`, { level: "err" });
   }
-
-  appendPlannerTaskLog(`실행 순서 완료 (${steps.length}단계)`, { level: "ok" });
-  return { ok: true, policyId: policyId || primaryPolicyIdFromRule(rule) };
+  let gate = null;
+  try {
+    for (let i = 0; i < steps.length; i += 1) {
+      if (signal?.aborted) throw new DOMException("aborted", "AbortError");
+      const step = steps[i];
+      const kind = String(step.kind || "");
+      const head = `동작 ${i + 1}/${steps.length}`;
+      hooks.onStep?.(step);
+      if (kind === "waist") {
+        appendPlannerTaskStage(head, `허리 이동 (${step.waist_pose_name})`);
+        if (!(await hooks.moveWaist(step, rule))) return { ok: false, gate: null };
+      } else if (kind === "openvla_adapter") {
+        const section = String(step.section || "").trim();
+        appendPlannerTaskStage(head, `OpenVLA Adapter → Section ${section}`);
+        if (!(await hooks.applySection(section))) {
+          appendPlannerTaskLog(`OpenVLA Adapter 변경 실패: Section ${section}`, { level: "err" });
+          return { ok: false, gate: null };
+        }
+      } else if (kind === "lerobot_policy") {
+        const policyId = String(step.policy_id || "").trim();
+        appendPlannerTaskStage(head, `LeRobot Policy ${policyId}`);
+        gate = await hooks.startPolicy(policyId, step);
+        if (!gate) return { ok: false, gate: null };
+        if (i < steps.length - 1) {
+          await hooks.finishPolicy(gate);
+          gate = null;
+        }
+      }
+    }
+  } finally {
+    hooks.onStep?.(null);
+  }
+  return { ok: true, gate };
 }

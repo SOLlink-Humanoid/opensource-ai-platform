@@ -139,6 +139,13 @@ body {
   color: #fff;
 }
 
+.tab.is-locked,
+.tab.is-locked:hover {
+  opacity: 0.38;
+  border-color: transparent;
+  cursor: not-allowed;
+}
+
 .sidebar.collapsed .tab {
   font-size: 0;
   padding: 0.55rem;
@@ -2706,6 +2713,22 @@ body.panel-col-split-dragging * {
   font-size: 0.78rem;
 }
 
+.planner-task-section-preview {
+  display: flex;
+  flex-direction: column;
+}
+
+.planner-task-section-profile-preview {
+  min-height: 0;
+  padding-top: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.planner-task-section-profile-preview:empty {
+  display: none;
+}
+
 .planner-task-section-dialog-divider {
   width: 100%;
   margin: 0.15rem 0 0;
@@ -3016,30 +3039,37 @@ body.panel-col-split-dragging * {
   justify-content: flex-start;
 }
 
+.planner-task-rule.is-current-phase {
+  border-color: var(--accent);
+  background: rgba(91, 140, 255, 0.1);
+  box-shadow: 0 0 0 1px rgba(91, 140, 255, 0.35);
+}
+
+.planner-task-rule.is-current-phase .planner-task-rule-title::after {
+  content: "현재 Phase";
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.66rem;
+  font-weight: 600;
+}
+
+.planner-current-phase.is-active {
+  color: var(--accent);
+}
+
+.planner-task-flow-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.5rem 0.6rem;
+}
+
 .planner-task-rule-body {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-}
-
-.planner-task-cond-row {
-  list-style: none;
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 8px;
-  padding: 0.45rem 0.5rem;
-  background: rgba(8, 10, 14, 0.35);
-}
-
-.planner-task-cond-list {
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-}
-
-.planner-task-cond-empty {
-  list-style: none;
 }
 
 .planner-task-rule-section {
@@ -3047,41 +3077,6 @@ body.panel-col-split-dragging * {
   border-radius: 8px;
   padding: 0.5rem 0.55rem 0.55rem;
   background: rgba(0, 0, 0, 0.2);
-}
-
-.planner-task-rule-section--match {
-  background: rgba(18, 22, 32, 0.55);
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-}
-
-.planner-task-cond-block {
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 7px;
-  padding: 0.4rem 0.45rem 0.5rem;
-  background: rgba(0, 0, 0, 0.12);
-}
-
-.planner-task-cond-block--start {
-  border-color: rgba(120, 160, 255, 0.15);
-}
-
-.planner-task-cond-block--end {
-  border-color: rgba(255, 160, 120, 0.12);
-}
-
-.planner-task-cond-block-title {
-  margin: 0 0 0.4rem;
-  font-size: 0.71rem;
-  font-weight: 600;
-  color: #b8c4d8;
-}
-
-.planner-task-end-hint {
-  margin: 0.35rem 0 0;
-  font-size: 0.68rem;
-  line-height: 1.35;
 }
 
 .planner-task-rule-section--run {
@@ -3193,10 +3188,18 @@ body.panel-col-split-dragging * {
 }
 
 .planner-task-action-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 0.45rem 0.5rem 0.55rem;
+  padding: 0.45rem 0.4rem 0.55rem 0.5rem;
   background: rgba(8, 10, 14, 0.45);
+}
+
+.planner-task-action-main {
+  flex: 1;
+  min-width: 0;
 }
 
 .continuous-profile-card.continuous-profile-running {
@@ -3223,6 +3226,20 @@ body.panel-col-split-dragging * {
   margin-bottom: 0.35rem;
 }
 
+.planner-task-action-step[data-action-kind="lerobot_policy"] .planner-task-action-head,
+.planner-task-action-step[data-action-kind="waist"] .planner-task-action-head {
+  margin-bottom: 0.5rem;
+}
+
+.planner-task-action-step[data-action-kind="lerobot_policy"] .planner-task-action-body {
+  gap: 0.15rem;
+}
+
+.planner-task-waist-file-wrap {
+  display: block;
+  width: 100%;
+}
+
 .planner-task-action-title {
   font-size: 0.74rem;
   font-weight: 600;
@@ -3234,7 +3251,17 @@ body.panel-col-split-dragging * {
   color: var(--muted);
 }
 
-.planner-task-action-remove {
+.planner-task-action-side {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  align-self: center;
+  gap: 0.3rem;
+  margin-inline-start: 0.15rem;
+}
+
+.planner-task-action-remove,
+.planner-task-action-stop {
   padding: 0.2rem 0.45rem;
   font-size: 0.68rem;
 }
@@ -3243,6 +3270,36 @@ body.panel-col-split-dragging * {
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
+}
+
+.planner-task-action-policy-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.planner-task-action-policy-row .planner-task-rule-policy-wrap {
+  flex: 1 1 10rem;
+  min-width: 8rem;
+}
+
+.planner-task-policy-speed {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex: 0 0 auto;
+}
+
+.planner-task-policy-speed .planner-task-rule-min {
+  width: 4.25rem;
+  min-width: 4.25rem;
+}
+
+.planner-task-policy-speed-unit {
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .planner-task-action-add-bar {

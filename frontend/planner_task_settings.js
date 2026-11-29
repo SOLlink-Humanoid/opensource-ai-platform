@@ -1,10 +1,9 @@
-/** Task Planner → Phase 연동 설정: OpenVLA Phase 프로필별 Trigger 편집. */
+/** Task Planner → Phase 연동 설정: Phase별 실행 동작과 OpenVLA 재탐지 조건 편집. */
 
+import { TASK_FLOW_FIELD_NAMES, normalizeTaskFlowSettings } from "./planner_task_flow.js";
 import {
   ACTION_KINDS,
-  CONDITION_KINDS,
   defaultActionStep,
-  defaultCondition,
   defaultTrigger,
   normalizeTrigger,
 } from "./planner_task_triggers.js";
@@ -12,11 +11,16 @@ import {
 const LOCAL_RULES_KEY = "oap-planner-task-policy-rules";
 
 let settingsDeps = null;
-/** @type {{ active_phase_profile: string, by_phase_profile: Record<string, { triggers: object[] }> }} */
+/** @type {{ active_phase_profile: string, by_phase_profile: Record<string, { triggers: object[] }>, flow: object }} */
 let taskDoc = {
   active_phase_profile: "",
   by_phase_profile: {},
+  flow: normalizeTaskFlowSettings(null),
 };
+/** Task Planner가 표시 중인 현재 Phase (카드 하이라이트). */
+let currentPhaseMark = { profile: "", phaseId: "" };
+/** Task가 지금 실행 중인 동작의 id. */
+let runningActionId = "";
 /** OpenVLA phase profile name used for current Task 실행. */
 let runtimePhaseProfileName = "";
 /** Phase profile name open in Phase 연동 설정 UI. */
@@ -26,7 +30,6 @@ let rules = [];
 let catalog = {
   profiles: {},
   activeProfile: "",
-  yoloTargets: [],
   policies: [],
   openvlaSections: [],
   partialWaist: [],
@@ -89,19 +92,13 @@ function phaseCardTitle(phase) {
 function bindStepToOpenvlaPhase(step, profileName, phase) {
   const pid = String(phase?.id || "").trim();
   if (!pid) return normalizeTrigger(step);
-  const normalized = normalizeTrigger({
+  return normalizeTrigger({
     ...(step && typeof step === "object" ? step : {}),
     id: pid,
     phase_id: pid,
-  });
-  const other = (normalized.conditions || []).filter((c) => c.kind !== "openvla_phase");
-  const bound = {
-    ...defaultCondition("openvla_phase"),
     openvla_profile: profileName,
     openvla_phase_id: pid,
-  };
-  normalized.conditions = [bound, ...other];
-  return normalized;
+  });
 }
 
 function syncPhaseTriggersForProfile(profileName) {
@@ -154,6 +151,7 @@ function ensurePhaseProfileBucket(name) {
 }
 
 function normalizeTaskDoc(raw) {
+  const flow = normalizeTaskFlowSettings(raw?.flow);
   if (raw?.by_phase_profile && typeof raw.by_phase_profile === "object") {
     const by_phase_profile = {};
     for (const [name, bucket] of Object.entries(raw.by_phase_profile)) {
@@ -171,7 +169,7 @@ function normalizeTaskDoc(raw) {
     if (!Object.keys(by_phase_profile).length) {
       by_phase_profile[active] = { triggers: [] };
     }
-    return { active_phase_profile: active, by_phase_profile };
+    return { active_phase_profile: active, by_phase_profile, flow };
   }
   const by_phase_profile = {};
   if (Array.isArray(raw?.profiles)) {
@@ -193,7 +191,7 @@ function normalizeTaskDoc(raw) {
   if (!active || !by_phase_profile[active]) {
     active = Object.keys(by_phase_profile)[0];
   }
-  return { active_phase_profile: active, by_phase_profile };
+  return { active_phase_profile: active, by_phase_profile, flow };
 }
 
 function getTriggersBucket(name) {
@@ -209,6 +207,9 @@ function getActiveEditBucket() {
 }
 
 function commitTriggersToActiveEditProfile() {
+  // 카드가 아직 그려지지 않았으면 DOM에는 저장할 것이 없다 (빈 목록으로 덮어쓰지 않는다).
+  const list = document.getElementById("planner-task-rules-list");
+  if (!list?.querySelector(".planner-task-rule")) return;
   const name = activeEditPhaseProfile || taskDoc.active_phase_profile;
   const bucket = ensurePhaseProfileBucket(name);
   if (!bucket) return;
@@ -253,19 +254,6 @@ function setSettingsStatus(message, { err = false } = {}) {
   el.classList.toggle("err", err);
 }
 
-function phasesForProfile(profileName) {
-  const key = (profileName || "").trim();
-  if (key && catalog.profiles[key]?.phases) {
-    return catalog.profiles[key].phases;
-  }
-  const names = Object.keys(catalog.profiles);
-  const fallback = (key || catalog.activeProfile || names[0] || "").trim();
-  if (fallback && catalog.profiles[fallback]?.phases) {
-    return catalog.profiles[fallback].phases;
-  }
-  return [];
-}
-
 function appendOption(select, value, label, { disabled = false, selected = false } = {}) {
   const opt = document.createElement("option");
   opt.value = value;
@@ -273,41 +261,6 @@ function appendOption(select, value, label, { disabled = false, selected = false
   opt.disabled = disabled;
   opt.selected = selected;
   select.appendChild(opt);
-}
-
-function fillProfileSelect(select, value) {
-  select.innerHTML = "";
-  appendOption(select, "", "(프로필 무관)", { selected: value === "" });
-  const names = Object.keys(catalog.profiles).sort((a, b) => a.localeCompare(b, "ko"));
-  for (const name of names) {
-    appendOption(select, name, name, { selected: value === name });
-  }
-}
-
-function fillPhaseSelect(select, profileName, phaseId) {
-  select.innerHTML = "";
-  appendOption(select, "", "(Phase 무관)", { selected: phaseId === "" });
-  const rows = phasesForProfile(profileName);
-  for (const row of rows) {
-    const id = String(row.id || "");
-    const num = row.number != null ? `P${row.number}` : "";
-    const desc = (row.description || "").trim();
-    const label = [num, desc].filter(Boolean).join(" · ") || id || "—";
-    if (!id) continue;
-    appendOption(select, id, label, { selected: phaseId === id });
-  }
-}
-
-function fillYoloSelect(select, labelValue) {
-  select.innerHTML = "";
-  appendOption(select, "", "(클래스 무관)", { selected: labelValue === "" });
-  const names = catalog.yoloTargets
-    .map((t) => String(t.name || "").trim())
-    .filter(Boolean);
-  const uniq = [...new Set(names)].sort((a, b) => a.localeCompare(b, "ko"));
-  for (const name of uniq) {
-    appendOption(select, name, name, { selected: labelValue === name });
-  }
 }
 
 function fillPolicySelect(select, policyId) {
@@ -329,47 +282,6 @@ function fillPolicySelect(select, policyId) {
   }
 }
 
-function readTagsFromChipWrap(wrap) {
-  if (!wrap) return [];
-  const chips = wrap.querySelectorAll(".openvla-phase-tag-label");
-  const out = [];
-  for (const el of chips) {
-    const t = String(el.textContent || "").trim();
-    if (t) out.push(t);
-  }
-  return out;
-}
-
-function conditionFromEl(condEl) {
-  const kind = String(condEl.dataset.condKind || "").trim();
-  const id = String(condEl.dataset.condId || "").trim();
-  const base = defaultCondition(kind);
-  base.id = id || base.id;
-  if (kind === "yolo_active_tags") {
-    const matchSel = condEl.querySelector('[data-field="match"]');
-    base.match = matchSel instanceof HTMLSelectElement ? matchSel.value : "all";
-    const wrap = condEl.querySelector('[data-field="tags_wrap"]');
-    base.tags = readTagsFromChipWrap(wrap);
-    return base;
-  }
-  if (kind === "openvla_phase") {
-    base.openvla_profile =
-      condEl.querySelector('[data-field="openvla_profile"]')?.value ?? "";
-    base.openvla_phase_id =
-      condEl.querySelector('[data-field="openvla_phase_id"]')?.value ?? "";
-    return base;
-  }
-  if (kind === "yolo_detection") {
-    base.label = condEl.querySelector('[data-field="label"]')?.value ?? "";
-    const minRaw = condEl.querySelector('[data-field="min_count"]')?.value ?? "1";
-    let min = Number.parseInt(String(minRaw), 10);
-    if (!Number.isFinite(min)) min = 1;
-    base.min_count = Math.max(0, Math.min(99, min));
-    return base;
-  }
-  return base;
-}
-
 function actionFromEl(stepEl) {
   const kind = String(stepEl.dataset.actionKind || "").trim();
   const id = String(stepEl.dataset.actionId || "").trim();
@@ -377,6 +289,10 @@ function actionFromEl(stepEl) {
   base.id = id || base.id;
   if (kind === "lerobot_policy") {
     base.policy_id = stepEl.querySelector('[data-field="policy_id"]')?.value ?? "";
+    const speedRaw = Number(stepEl.querySelector('[data-field="motion_speed"]')?.value ?? "");
+    base.motion_speed = Number.isFinite(speedRaw)
+      ? Math.min(0.05, Math.max(0.002, speedRaw))
+      : 0.01;
     return base;
   }
   if (kind === "openvla_adapter") {
@@ -391,7 +307,7 @@ function actionFromEl(stepEl) {
     const speedRaw = Number(stepEl.querySelector('[data-field="waist_speed"]')?.value ?? "");
     base.waist_speed = Number.isFinite(speedRaw)
       ? Math.min(2, Math.max(0.01, speedRaw))
-      : 0.05;
+      : 0.1;
     base.waist_mode = "partial";
     return base;
   }
@@ -399,10 +315,6 @@ function actionFromEl(stepEl) {
 }
 
 function triggerFromRowEl(rowEl) {
-  const conditions = [];
-  for (const cond of rowEl.querySelectorAll(".planner-task-cond-row")) {
-    conditions.push(conditionFromEl(cond));
-  }
   const actions = [];
   for (const step of rowEl.querySelectorAll(".planner-task-action-step")) {
     actions.push(actionFromEl(step));
@@ -412,7 +324,6 @@ function triggerFromRowEl(rowEl) {
   const partial = normalizeTrigger({
     id: phaseId,
     phase_id: phaseId,
-    conditions,
     actions,
   });
   const phase = openvlaPhaseRowsForProfile(profileName).find((p) => String(p.id) === phaseId);
@@ -444,6 +355,7 @@ function collectTaskDocFromDom() {
   return {
     active_phase_profile: active,
     by_phase_profile: { ...taskDoc.by_phase_profile },
+    flow: normalizeTaskFlowSettings(taskDoc.flow),
   };
 }
 
@@ -533,9 +445,11 @@ async function flushSave() {
       body: JSON.stringify({
         active_phase_profile: taskDoc.active_phase_profile,
         by_phase_profile: taskDoc.by_phase_profile,
+        flow: taskDoc.flow,
       }),
     });
-    taskDoc = normalizeTaskDoc(data);
+    // flow 를 모르는 예전 서버의 응답에는 flow 가 없다: 보낸 값을 그대로 둔다.
+    taskDoc = normalizeTaskDoc({ ...data, flow: data?.flow ?? taskDoc.flow });
     activeEditPhaseProfile = taskDoc.active_phase_profile;
     rules = getActiveEditBucket()?.triggers || [];
     persistLocal(taskDoc);
@@ -591,142 +505,30 @@ function fillWaistPoseSelect(select, fileValue, poseName) {
   }
 }
 
-function buildTagChips(wrap, tags, onChange) {
-  wrap.innerHTML = "";
-  wrap.dataset.field = "tags_wrap";
-  if (!tags.length) {
-    const empty = document.createElement("p");
-    empty.className = "openvla-phase-tags-empty";
-    empty.textContent = "태그 없음";
-    wrap.appendChild(empty);
-  } else {
-    for (const text of tags) {
-      const chip = document.createElement("span");
-      chip.className = "openvla-phase-tag";
-      const chipLabel = document.createElement("span");
-      chipLabel.className = "openvla-phase-tag-label";
-      chipLabel.textContent = text;
-      const removeBtn = document.createElement("button");
-      removeBtn.type = "button";
-      removeBtn.className = "openvla-phase-tag-remove";
-      removeBtn.textContent = "×";
-      removeBtn.addEventListener("click", (e) => {
-        e.preventDefault();
-        chip.remove();
-        if (!wrap.querySelector(".openvla-phase-tag")) {
-          const p = document.createElement("p");
-          p.className = "openvla-phase-tags-empty";
-          p.textContent = "태그 없음";
-          wrap.appendChild(p);
-        }
-        onChange();
-      });
-      chip.append(chipLabel, removeBtn);
-      wrap.appendChild(chip);
+/** LeRobot Policy를 멈추고 Task 전체를 끝내는 버튼 (어느 카드에서 눌러도 같다). */
+function buildPolicyStopButton() {
+  const stop = document.createElement("button");
+  stop.type = "button";
+  stop.className = "btn-danger planner-task-action-stop";
+  stop.textContent = "중지";
+  stop.title = "LeRobot Policy를 중지하고 Task를 종료합니다";
+  stop.addEventListener("click", async () => {
+    const run = settingsDeps?.stopLerobotPolicyAndEndTask;
+    if (typeof run !== "function") return;
+    stop.disabled = true;
+    try {
+      if (!(await run())) {
+        setSettingsStatus("LeRobot Policy 중지 요청 실패 — LeRobot 탭에서 상태를 확인하세요", {
+          err: true,
+        });
+      }
+    } catch (e) {
+      setSettingsStatus(`LeRobot Policy 중지 실패: ${e?.message || e}`, { err: true });
+    } finally {
+      stop.disabled = false;
     }
-  }
-}
-
-function buildConditionRow(cond, card) {
-  const kind = String(cond.kind || "").trim();
-  const li = document.createElement("li");
-  li.className = "planner-task-cond-row";
-  li.dataset.condId = cond.id;
-  li.dataset.condKind = kind;
-
-  const head = document.createElement("div");
-  head.className = "planner-task-action-head";
-  const title = document.createElement("span");
-  title.className = "planner-task-action-title";
-  title.textContent = CONDITION_KINDS[kind] || kind;
-  const remove = document.createElement("button");
-  remove.type = "button";
-  remove.className = "btn-ghost planner-task-action-remove";
-  remove.textContent = "삭제";
-  remove.addEventListener("click", () => {
-    li.remove();
-    scheduleSave();
   });
-  head.append(title, remove);
-
-  const body = document.createElement("div");
-  body.className = "planner-task-action-body";
-
-  if (kind === "yolo_active_tags") {
-    const matchSel = document.createElement("select");
-    matchSel.dataset.field = "match";
-    appendOption(matchSel, "all", "모든 태그 일치", {
-      selected: String(cond.match || "all") !== "any",
-    });
-    appendOption(matchSel, "any", "하나라도 일치", {
-      selected: String(cond.match || "all") === "any",
-    });
-    matchSel.addEventListener("change", scheduleSave);
-    const wrap = document.createElement("div");
-    wrap.className = "openvla-phase-tags";
-    buildTagChips(wrap, cond.tags || [], scheduleSave);
-    const tagInput = document.createElement("input");
-    tagInput.type = "text";
-    tagInput.className = "planner-task-rule-name";
-    tagInput.placeholder = "태그 입력 후 Enter";
-    tagInput.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter") return;
-      e.preventDefault();
-      const value = String(tagInput.value || "").trim();
-      if (!value) return;
-      tagInput.value = "";
-      const tags = readTagsFromChipWrap(wrap);
-      if (tags.includes(value)) return;
-      const empty = wrap.querySelector(".openvla-phase-tags-empty");
-      if (empty) empty.remove();
-      const chip = document.createElement("span");
-      chip.className = "openvla-phase-tag";
-      const chipLabel = document.createElement("span");
-      chipLabel.className = "openvla-phase-tag-label";
-      chipLabel.textContent = value;
-      const removeBtn = document.createElement("button");
-      removeBtn.type = "button";
-      removeBtn.className = "openvla-phase-tag-remove";
-      removeBtn.textContent = "×";
-      removeBtn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        chip.remove();
-        if (!wrap.querySelector(".openvla-phase-tag")) {
-          const p = document.createElement("p");
-          p.className = "openvla-phase-tags-empty";
-          p.textContent = "태그 없음";
-          wrap.appendChild(p);
-        }
-        scheduleSave();
-      });
-      chip.append(chipLabel, removeBtn);
-      wrap.appendChild(chip);
-      scheduleSave();
-    });
-    body.append(mkField("일치 방식", matchSel), mkField("활성 태그", wrap), tagInput);
-  } else if (kind === "yolo_detection") {
-    const yoloSel = document.createElement("select");
-    yoloSel.dataset.field = "label";
-    fillYoloSelect(yoloSel, cond.label || "");
-    yoloSel.addEventListener("change", scheduleSave);
-    const minInp = document.createElement("input");
-    minInp.type = "number";
-    minInp.min = "0";
-    minInp.max = "99";
-    minInp.dataset.field = "min_count";
-    minInp.className = "planner-task-rule-min";
-    minInp.value = String(cond.min_count ?? 1);
-    minInp.addEventListener("change", scheduleSave);
-    body.append(mkField("탐지 클래스", yoloSel), mkField("최소 개수", minInp));
-  } else {
-    const hint = document.createElement("p");
-    hint.className = "planner-meta planner-task-end-hint";
-    hint.textContent = "추론·모션 스냅샷이 이 조건을 만족하면 Phase 카드가 발동합니다.";
-    body.appendChild(hint);
-  }
-
-  li.append(head, body);
-  return li;
+  return stop;
 }
 
 function buildActionStep(step, card) {
@@ -748,16 +550,38 @@ function buildActionStep(step, card) {
     li.remove();
     scheduleSave();
   });
-  head.append(title, remove);
+  head.append(title);
   const body = document.createElement("div");
   body.className = "planner-task-action-body";
   if (kind === "lerobot_policy") {
+    const row = document.createElement("div");
+    row.className = "planner-task-action-policy-row";
     const policySel = document.createElement("select");
     policySel.dataset.field = "policy_id";
     policySel.className = "planner-task-rule-policy";
     fillPolicySelect(policySel, step.policy_id || "");
     policySel.addEventListener("change", scheduleSave);
-    body.append(mkField("LeRobot Policy", policySel));
+    const policyWrap = document.createElement("label");
+    policyWrap.className = "planner-task-rule-field planner-task-rule-policy-wrap";
+    policyWrap.append(policySel);
+    const speed = document.createElement("input");
+    speed.type = "number";
+    speed.min = "0.002";
+    speed.max = "0.05";
+    speed.step = "0.001";
+    speed.dataset.field = "motion_speed";
+    speed.className = "planner-task-rule-min";
+    const speedNum = Number(step.motion_speed);
+    speed.value = String(Number.isFinite(speedNum) ? speedNum : 0.01);
+    speed.addEventListener("input", scheduleSave);
+    const speedWrap = document.createElement("div");
+    speedWrap.className = "planner-task-policy-speed";
+    const speedUnit = document.createElement("span");
+    speedUnit.className = "planner-task-policy-speed-unit";
+    speedUnit.textContent = "rad/tick";
+    speedWrap.append(speed, speedUnit);
+    row.append(policyWrap, speedWrap);
+    body.append(row);
   } else if (kind === "openvla_adapter") {
     const sectionSel = document.createElement("select");
     sectionSel.dataset.field = "section";
@@ -767,9 +591,11 @@ function buildActionStep(step, card) {
   } else if (kind === "waist") {
     const fileSel = document.createElement("select");
     fileSel.dataset.field = "waist_partial_file";
+    fileSel.className = "planner-task-rule-policy";
     fillPartialFileSelect(fileSel, step.waist_partial_file || "");
     const poseSel = document.createElement("select");
     poseSel.dataset.field = "waist_pose_name";
+    poseSel.className = "planner-task-rule-policy";
     fillWaistPoseSelect(
       poseSel,
       String(step.waist_partial_file || ""),
@@ -782,30 +608,39 @@ function buildActionStep(step, card) {
     speed.step = "0.01";
     speed.dataset.field = "waist_speed";
     speed.className = "planner-task-rule-min";
-    speed.value = String(Number(step.waist_speed) || 0.05);
+    speed.value = String(Number(step.waist_speed) || 0.1);
     fileSel.addEventListener("change", () => {
       fillWaistPoseSelect(poseSel, fileSel.value, "");
       scheduleSave();
     });
     poseSel.addEventListener("change", scheduleSave);
     speed.addEventListener("input", scheduleSave);
-    body.append(
-      mkField("partial_body_poses", fileSel),
-      mkField("허리 pose", poseSel),
-      mkField("속도 (rad/s)", speed)
-    );
+    const fileWrap = document.createElement("label");
+    fileWrap.className = "planner-task-rule-field planner-task-waist-file-wrap";
+    fileWrap.append(fileSel);
+    const poseRow = document.createElement("div");
+    poseRow.className = "planner-task-action-policy-row";
+    const poseWrap = document.createElement("label");
+    poseWrap.className = "planner-task-rule-field planner-task-rule-policy-wrap";
+    poseWrap.append(poseSel);
+    const speedWrap = document.createElement("div");
+    speedWrap.className = "planner-task-policy-speed";
+    const speedUnit = document.createElement("span");
+    speedUnit.className = "planner-task-policy-speed-unit";
+    speedUnit.textContent = "rad/s";
+    speedWrap.append(speed, speedUnit);
+    poseRow.append(poseWrap, speedWrap);
+    body.append(fileWrap, poseRow);
   }
-  li.append(head, body);
+  const main = document.createElement("div");
+  main.className = "planner-task-action-main";
+  main.append(head, body);
+  const side = document.createElement("div");
+  side.className = "planner-task-action-side";
+  side.append(remove);
+  if (kind === "lerobot_policy") side.append(buildPolicyStopButton());
+  li.append(main, side);
   return li;
-}
-
-function appendCondition(card, kind) {
-  const list = card.querySelector(".planner-task-cond-list");
-  const empty = list?.querySelector(".planner-task-cond-empty");
-  if (empty) empty.remove();
-  const cond = defaultCondition(kind);
-  list?.appendChild(buildConditionRow(cond, card));
-  scheduleSave();
 }
 
 function appendAction(card, kind) {
@@ -833,53 +668,17 @@ function buildPhaseCardRow(phase, rule) {
   title.textContent = phaseCardTitle(phase);
   head.append(title);
 
-  const condTitle = document.createElement("p");
-  condTitle.className = "planner-task-section-label";
-  condTitle.textContent = "발동 조건";
-
-  const condList = document.createElement("ul");
-  condList.className = "planner-task-action-list planner-task-cond-list";
-  const conditions = (trigger.conditions || []).filter((c) => c.kind !== "openvla_phase");
-  if (conditions.length) {
-    for (const cond of conditions) condList.appendChild(buildConditionRow(cond, li));
-  } else {
-    const empty = document.createElement("li");
-    empty.className = "planner-meta planner-task-cond-empty";
-    empty.textContent = "조건을 추가하세요 (모든 조건을 동시에 만족하면 발동).";
-    condList.appendChild(empty);
-  }
-
-  const condAddBar = document.createElement("div");
-  condAddBar.className = "planner-task-action-add-bar";
-  const condKindSel = document.createElement("select");
-  condKindSel.className = "planner-task-action-kind-select";
-  for (const [val, label] of Object.entries(CONDITION_KINDS)) {
-    if (val === "yolo_detection" || val === "openvla_phase") continue;
-    appendOption(condKindSel, val, label);
-  }
-  const condAddBtn = document.createElement("button");
-  condAddBtn.type = "button";
-  condAddBtn.className = "btn-ghost planner-task-action-add";
-  condAddBtn.textContent = "+ 조건 추가";
-  condAddBtn.addEventListener("click", () =>
-    appendCondition(li, condKindSel.value || "yolo_active_tags")
-  );
-  condAddBar.append(condKindSel, condAddBtn);
-
-  const condSection = document.createElement("section");
-  condSection.className =
-    "planner-task-rule-section planner-task-rule-section--match planner-task-cond-block planner-task-cond-block--start";
-  condSection.append(condTitle, condList, condAddBar);
-
-  const actTitle = document.createElement("p");
-  actTitle.className = "planner-task-section-label";
-  actTitle.textContent = "발동 시 동작";
-
   const actList = document.createElement("ul");
   actList.className = "planner-task-action-list planner-task-act-list";
   const actions = trigger.actions || [];
   for (const step of actions) {
     actList.appendChild(buildActionStep(step, li));
+  }
+  if (!actions.length) {
+    const empty = document.createElement("li");
+    empty.className = "planner-meta planner-task-actions-empty";
+    empty.textContent = "동작 없음";
+    actList.appendChild(empty);
   }
 
   const actAddBar = document.createElement("div");
@@ -898,11 +697,11 @@ function buildPhaseCardRow(phase, rule) {
 
   const actSection = document.createElement("section");
   actSection.className = "planner-task-rule-section planner-task-rule-section--run";
-  actSection.append(actTitle, actList, actAddBar);
+  actSection.append(actList, actAddBar);
 
   const body = document.createElement("div");
   body.className = "planner-task-rule-body";
-  body.append(condSection, actSection);
+  body.append(actSection);
 
   li.append(head, body);
   return li;
@@ -929,6 +728,72 @@ function renderRulesList() {
       "이 OpenVLA Phase 프로필에 등록된 Phase가 없습니다. OpenVLA 목표 프로필 설정에서 Phase를 추가하세요.";
     list.appendChild(empty);
   }
+  applyRunMarks();
+}
+
+/** 현재 Phase 카드와 실행 중인 동작을 표시한다. */
+function applyRunMarks() {
+  const list = document.getElementById("planner-task-rules-list");
+  if (!list) return null;
+  const editing = activeEditPhaseProfile || taskDoc.active_phase_profile;
+  const phaseId = currentPhaseMark.profile === editing ? currentPhaseMark.phaseId : "";
+  let currentCard = null;
+  for (const card of list.querySelectorAll(".planner-task-rule")) {
+    const on = Boolean(phaseId) && card.dataset.phaseId === phaseId;
+    card.classList.toggle("is-current-phase", on);
+    if (on) currentCard = card;
+  }
+  for (const step of list.querySelectorAll(".planner-task-action-step")) {
+    step.classList.toggle(
+      "continuous-step-running",
+      Boolean(runningActionId) && step.dataset.actionId === runningActionId
+    );
+  }
+  return currentCard;
+}
+
+/** OpenVLA 다음 Phase의 바로 앞 Phase(현재 Phase) 카드를 하이라이트한다. */
+export function setPlannerCurrentPhase(profileName, phaseId) {
+  const profile = String(profileName || "").trim();
+  const id = String(phaseId || "").trim();
+  if (currentPhaseMark.profile === profile && currentPhaseMark.phaseId === id) return;
+  currentPhaseMark = { profile, phaseId: id };
+  const card = applyRunMarks();
+  if (card && !document.getElementById("planner-pane-settings")?.hidden) {
+    card.scrollIntoView({ block: "nearest" });
+  }
+}
+
+export function setPlannerRunningAction(actionId) {
+  const id = String(actionId || "").trim();
+  if (runningActionId === id) return;
+  runningActionId = id;
+  applyRunMarks();
+}
+
+export function getPlannerTaskFlowSettings() {
+  return normalizeTaskFlowSettings(taskDoc.flow);
+}
+
+function flowInputs() {
+  return [...document.querySelectorAll("[data-flow-field]")].filter(
+    (el) => el instanceof HTMLInputElement && TASK_FLOW_FIELD_NAMES.includes(el.dataset.flowField)
+  );
+}
+
+function renderFlowInputs() {
+  const flow = getPlannerTaskFlowSettings();
+  for (const input of flowInputs()) {
+    input.value = String(flow[input.dataset.flowField]);
+  }
+}
+
+function onFlowInputChange() {
+  const raw = {};
+  for (const input of flowInputs()) raw[input.dataset.flowField] = input.value;
+  taskDoc.flow = normalizeTaskFlowSettings(raw);
+  renderFlowInputs();
+  scheduleSave();
 }
 
 async function refreshCatalog() {
@@ -936,9 +801,6 @@ async function refreshCatalog() {
     plannerApi("/api/phases").then((data) => {
       catalog.profiles = data.profiles || {};
       catalog.activeProfile = data.active_profile || "";
-    }),
-    plannerApi("/api/yolo/config").then((data) => {
-      catalog.yoloTargets = data.targets || [];
     }),
     plannerApi("/api/lerobot/policies").then((data) => {
       catalog.policies = data.policies || [];
@@ -957,29 +819,30 @@ async function refreshCatalog() {
   await Promise.all(tasks);
 }
 
-async function loadRules() {
-  try {
-    const data = await plannerApi("/api/planner/task-policy-rules");
-    taskDoc = normalizeTaskDoc(data);
-    activeEditPhaseProfile = taskDoc.active_phase_profile;
-    rules = getActiveEditBucket()?.triggers || [];
-    persistLocal(taskDoc);
-    return;
-  } catch {
-    /* offline */
-  }
+function readLocalTaskDoc() {
   try {
     const raw = localStorage.getItem(LOCAL_RULES_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      taskDoc = normalizeTaskDoc(parsed);
-      activeEditPhaseProfile = taskDoc.active_phase_profile;
-      rules = getActiveEditBucket()?.triggers || [];
-    }
+    return raw ? JSON.parse(raw) : null;
   } catch {
-    taskDoc = normalizeTaskDoc({});
-    rules = [];
+    return null;
   }
+}
+
+async function loadRules() {
+  const local = readLocalTaskDoc();
+  let source = local || {};
+  try {
+    const data = await plannerApi("/api/planner/task-policy-rules");
+    // flow 를 모르는 예전 서버라면 이 브라우저에 저장해 둔 값을 쓴다.
+    source = { ...data, flow: data?.flow ?? local?.flow };
+  } catch {
+    /* offline: 로컬 사본 사용 */
+  }
+  taskDoc = normalizeTaskDoc(source);
+  activeEditPhaseProfile = taskDoc.active_phase_profile;
+  rules = getActiveEditBucket()?.triggers || [];
+  persistLocal(taskDoc);
+  renderFlowInputs();
 }
 
 export function getPlannerTaskPolicyRules() {
@@ -1035,6 +898,7 @@ export async function onPlannerSettingsPaneOpen() {
     syncEditProfileToOpenvlaSelection();
     renderPhaseProfileTabs();
     renderRulesList();
+    renderFlowInputs();
     setSettingsStatus("");
   } catch (e) {
     setSettingsStatus(e.message || String(e), { err: true });
@@ -1053,4 +917,10 @@ export function initPlannerTaskSettings() {
       switchPhaseProfile(tab.dataset.phaseProfile);
     });
   }
+  for (const input of flowInputs()) {
+    if (input.dataset.bound === "1") continue;
+    input.dataset.bound = "1";
+    input.addEventListener("change", onFlowInputChange);
+  }
+  renderFlowInputs();
 }

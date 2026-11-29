@@ -1,12 +1,7 @@
 /** Task 실행 하단 작업 로그 (Task 시작 시 초기화·갱신). */
 
-import { formatOpenvlaResultPhaseText, openvlaHasResultPhase } from "./openvla_phase_display.js";
-import { matchPlannerTaskPolicy, yoloLabelCounts } from "./planner_task_match.js";
-import {
-  getEffectivePlannerRules,
-  policyDisplayName,
-} from "./planner_task_settings.js";
-import { describeTriggerBrief } from "./planner_task_triggers.js";
+/** Task는 Stop까지 계속 돌기 때문에 오래된 줄은 버린다. */
+const MAX_LOG_LINES = 1500;
 
 let lines = [];
 
@@ -37,6 +32,9 @@ export function appendPlannerTaskLog(message, { level = "info" } = {}) {
   if (!text) return;
   const prefix = level === "err" ? "[!] " : level === "ok" ? "[✓] " : "";
   lines.push(`[${ts()}] ${prefix}${text}`);
+  if (lines.length > MAX_LOG_LINES) {
+    lines.splice(0, lines.length - MAX_LOG_LINES);
+  }
   renderPlannerTaskLogView();
 }
 
@@ -47,163 +45,6 @@ export function appendPlannerTaskStage(stage, detail, { level = "info" } = {}) {
   if (!body) return;
   const line = tag ? `${tag} — ${body}` : body;
   appendPlannerTaskLog(line, { level });
-}
-
-export function formatYoloSummary(yolo) {
-  if (yolo?.error) return `오류: ${yolo.error}`;
-  if (!yolo?.ready) return "대기 중 (마지막 YOLO 스냅샷 없음)";
-  const counts = yoloLabelCounts(yolo);
-  const parts = [];
-  for (const [label, count] of counts) {
-    if (count > 0) parts.push(`${label} × ${count}`);
-  }
-  return parts.length ? parts.join(", ") : "탐지된 객체 없음";
-}
-
-export function beginPlannerTaskLog({
-  instruction,
-  yolo,
-  phaseProfile,
-  taskProfile,
-  taskSection,
-  taskAdapter,
-}) {
-  refreshPlannerTaskLog();
-  appendPlannerTaskLog("Task 시작");
-  if (instruction) {
-    appendPlannerTaskLog(`명령어: ${instruction}`);
-  }
-  if (taskSection != null && Number.isFinite(Number(taskSection))) {
-    appendPlannerTaskLog(`시작 Section: ${taskSection}`);
-  }
-  if (taskAdapter) {
-    appendPlannerTaskLog(`OpenVLA Adapter: ${taskAdapter}`);
-  }
-  const profile = String(phaseProfile || "").trim();
-  if (profile) {
-    appendPlannerTaskLog(`OpenVLA Phase 프로필: ${profile}`);
-  }
-  const taskProf = String(taskProfile || "").trim();
-  if (taskProf) {
-    appendPlannerTaskLog(`Task 프로필: ${taskProf}`);
-  }
-  appendPlannerTaskLog(`YOLO: ${formatYoloSummary(yolo)}`);
-  appendPlannerTaskStage(
-    "준비",
-    "사이클 루프 시작 (OpenVLA → 조건 매칭 → LeRobot 실행·검증)"
-  );
-}
-
-export function describeTaskRuleBrief(rule, phaseRows = []) {
-  return describeTriggerBrief(rule, phaseRows);
-}
-
-export function logTaskPolicyMatch({ match, phaseRows, yolo, ruleCount }) {
-  appendPlannerTaskStage("2. 조건 매칭", `YOLO 스냅샷: ${formatYoloSummary(yolo)}`);
-  if (!ruleCount) {
-    appendPlannerTaskLog("Phase 연동 설정에 Phase 카드 없음", { level: "err" });
-    return;
-  }
-  appendPlannerTaskLog(`등록된 Phase ${ruleCount}개 — 위에서부터 순서대로 검사`);
-  if (match?.rule) {
-    const rule = match.rule;
-    appendPlannerTaskStage(
-      "2. Phase",
-      `Phase ${match.index + 1} 발동 — ${describeTaskRuleBrief(rule, phaseRows)}`,
-      { level: "ok" }
-    );
-  } else {
-    appendPlannerTaskLog("어떤 Phase 조건도 만족하지 않음", { level: "err" });
-  }
-}
-
-export function logChunkAnalysisDecision(analysis, chunkLen) {
-  appendPlannerTaskStage(
-    "4. 궤적 검사",
-    `청크 ${chunkLen} step · OpenVLA target_joints 기준 부위 오차 비교`
-  );
-  if (analysis.reject) {
-    appendPlannerTaskStage("4. 궤적 검사", `실행 거부 — ${analysis.reason || "불일치"}`, {
-      level: "err",
-    });
-    return;
-  }
-  const init = analysis.initial_error_sum;
-  const fin = analysis.final_error_sum;
-  if (init != null && fin != null) {
-    const trend =
-      fin < init - 0.01
-        ? "목표 쪽으로 감소(수렴)"
-        : fin > init + 0.01
-          ? "목표에서 멀어짐"
-          : "거의 변화 없음";
-    appendPlannerTaskLog(
-      `오차 합 ${init.toFixed(3)} → ${fin.toFixed(3)} rad — ${trend} (${analysis.steps_analyzed} step)`
-    );
-  }
-  const truncated =
-    analysis.divergence_step != null && Number(analysis.divergence_step) > 0;
-  if (truncated) {
-    appendPlannerTaskStage(
-      "5. 실행 결정",
-      `발산 step ${analysis.divergence_step} 이전까지만 로봇 구동 (tick 한도 ${analysis.max_publish_steps})`
-    );
-  } else if (analysis.converging) {
-    appendPlannerTaskStage("5. 실행 결정", "수렴 — 정책 완료까지 전체 실행", { level: "ok" });
-  } else {
-    appendPlannerTaskStage(
-      "5. 실행 결정",
-      `비수렴이지만 한계 이내 — tick 한도 ${analysis.max_publish_steps} 로 실행`
-    );
-  }
-}
-
-export function finishPlannerTaskLog({ openvla, yolo, phaseRows, phaseProfile }) {
-  if (openvla?.error) {
-    appendPlannerTaskLog(`OpenVLA 오류: ${openvla.error}`, { level: "err" });
-  } else if (!openvla?.ready) {
-    appendPlannerTaskLog("OpenVLA 결과 없음", { level: "err" });
-  } else if (openvlaHasResultPhase(openvla)) {
-    const formatted = formatOpenvlaResultPhaseText(openvla, phaseRows);
-    const phaseText =
-      formatted && !formatted.error ? formatted.text : "Phase 결과를 해석할 수 없음";
-    appendPlannerTaskLog(`OpenVLA 다음 Phase: ${phaseText}`, {
-      level: formatted?.error ? "err" : "ok",
-    });
-  } else {
-    appendPlannerTaskLog("OpenVLA 추론 완료 (Phase 결과 없음)");
-  }
-
-  const rules = getEffectivePlannerRules();
-  if (!rules.length) {
-    appendPlannerTaskLog("LeRobot: Phase 연동 설정에 조건 없음");
-    return;
-  }
-
-  const yoloSnap = yolo ?? {};
-  const match = matchPlannerTaskPolicy(rules, {
-    yolo: yoloSnap,
-    openvla,
-    phaseRows,
-    phaseProfile,
-  });
-  const policyId = match?.policyId ? String(match.policyId) : "";
-  if (policyId) {
-    const name = policyDisplayName(policyId);
-    appendPlannerTaskLog(
-      `LeRobot Policy 선택: ${name}${name !== policyId ? ` (${policyId})` : ""}`,
-      { level: "ok" }
-    );
-    if (match.index >= 0) {
-      appendPlannerTaskLog(`매칭 조건 #${match.index + 1}`);
-    }
-  } else {
-    appendPlannerTaskLog("LeRobot: 일치하는 Policy 없음", { level: "err" });
-  }
-}
-
-export function failPlannerTaskLog(err) {
-  appendPlannerTaskLog(`Task 실패: ${String(err?.message || err)}`, { level: "err" });
 }
 
 export function initPlannerTaskLog() {

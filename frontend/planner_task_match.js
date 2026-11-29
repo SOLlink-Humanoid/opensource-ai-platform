@@ -1,45 +1,26 @@
-/** Compare live YOLO + OpenVLA to Task 설정 triggers → LeRobot policy. */
+/** OpenVLA 결과 → 현재 Phase → Phase 연동 설정의 카드. */
 
-import {
-  buildTriggerSnapshot,
-  openvlaPredictedPhaseId,
-  primaryPolicyIdFromRule,
-  triggerIsRunnable,
-  triggerMatches,
-  yoloLabelCounts,
-} from "./planner_task_triggers.js";
+import { resolveTaskPhase } from "./planner_task_flow.js";
+import { primaryPolicyIdFromRule } from "./planner_task_triggers.js";
 
-export { openvlaPredictedPhaseId, yoloLabelCounts };
+/** phaseId 에 묶인 카드. 없으면 null. */
+export function findPhaseCard(rules, phaseId) {
+  const want = String(phaseId || "").trim();
+  if (!want) return null;
+  const list = Array.isArray(rules) ? rules : [];
+  return list.find((rule) => String(rule?.phase_id || rule?.id || "").trim() === want) || null;
+}
 
 /**
- * @returns {{ policyId: string, rule: object | null, index: number } | null}
+ * 현재 Phase(OpenVLA 다음 Phase의 바로 앞 Phase) 카드와 그 카드의 첫 LeRobot Policy.
+ * @returns {{ policyId: string, rule: object | null, phase: object | null }}
  */
-export function matchPlannerTaskPolicy(
-  rules,
-  { yolo, openvla, phaseRows, phaseProfile, motionComplete = false }
-) {
-  const list = Array.isArray(rules) ? rules : [];
-  if (!list.length) return null;
-
-  const snapshot = buildTriggerSnapshot({
-    yolo,
-    openvla,
-    phaseRows,
-    phaseProfile,
-    motionComplete,
-  });
-
-  for (let i = 0; i < list.length; i += 1) {
-    const rule = list[i];
-    if (!rule) continue;
-    if (!triggerMatches(rule, snapshot)) continue;
-    if (!triggerIsRunnable(rule)) continue;
-    const policyId = primaryPolicyIdFromRule(rule);
-    return {
-      policyId,
-      rule,
-      index: i,
-    };
-  }
-  return { policyId: "", rule: null, index: -1 };
+export function matchPlannerTaskPolicy(rules, { openvla, phaseRows }) {
+  const { current } = resolveTaskPhase(openvla, phaseRows);
+  const rule = current ? findPhaseCard(rules, current.id) : null;
+  return {
+    policyId: rule ? primaryPolicyIdFromRule(rule) : "",
+    rule,
+    phase: current,
+  };
 }

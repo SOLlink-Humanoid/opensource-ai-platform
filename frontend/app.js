@@ -20,17 +20,24 @@ import {
   resetPlannerLerobotGapTrends,
   setPlannerLerobotGapClient,
 } from "./planner_lerobot_convergence.js";
+import { normalizeActions } from "./planner_task_actions.js";
 import {
+  getEffectivePlannerRules,
   initPlannerTaskRulesCache,
   initPlannerTaskSettings,
   onPlannerSettingsPaneOpen,
   setPlannerTaskSettingsDeps,
   syncPlannerPolicyCatalog,
 } from "./planner_task_settings.js";
-import { appendPlannerTaskLog, initPlannerTaskLog } from "./planner_task_log.js";
 import {
+  appendPlannerTaskLog,
+  initPlannerTaskLog,
+  refreshPlannerTaskLog,
+} from "./planner_task_log.js";
+import {
+  isPlannerTaskRunning,
+  runPlannerTaskFlow,
   setPlannerTaskRunnerDeps,
-  startPlannerTask,
   stopPlannerTask,
 } from "./planner_task_runner.js";
 import {
@@ -66,6 +73,9 @@ const PATH_TO_TAB = Object.fromEntries(
 );
 
 let activeTab = "yolo";
+/** Task 실행 중에는 이 탭만 쓸 수 있다. 화면 전환만 막고, 폴링·탐지 갱신은 그대로 돈다. */
+const TASK_LOCK_TAB = "planner";
+let tabsLockedForTask = false;
 
 const YOLO_INFERENCE_TABS = new Set(["yolo", "planner"]);
 const YOLO_FAST_INTERVAL_SEC = 0.2;
@@ -123,6 +133,10 @@ document.querySelectorAll(".tab").forEach((link) => {
   link.addEventListener("click", (event) => {
     const tab = link.dataset.tab;
     if (!tab) return;
+    if (tabsLockedForTask && tab !== TASK_LOCK_TAB) {
+      event.preventDefault();
+      return;
+    }
     if (
       event.metaKey ||
       event.ctrlKey ||
@@ -137,9 +151,42 @@ document.querySelectorAll(".tab").forEach((link) => {
   });
 });
 
+/** 잠금 중 다른 탭으로 가려는 시도(뒤로 가기 포함)를 Task 탭으로 되돌린다. */
+function forceTaskLockTab() {
+  if (activeTab !== TASK_LOCK_TAB) setTab(TASK_LOCK_TAB);
+  const path = pathForTab(TASK_LOCK_TAB);
+  if (window.location.pathname !== path) {
+    history.replaceState({ tab: TASK_LOCK_TAB }, "", path);
+  }
+}
+
+function setTabsLockedForTask(locked) {
+  tabsLockedForTask = Boolean(locked);
+  document.querySelectorAll(".tab").forEach((link) => {
+    const tab = link.dataset.tab;
+    const off = tabsLockedForTask && tab !== TASK_LOCK_TAB;
+    link.classList.toggle("is-locked", off);
+    if (off) {
+      // href 를 떼어 새 창 열기·키보드 이동까지 막는다.
+      link.removeAttribute("href");
+      link.setAttribute("aria-disabled", "true");
+      link.title = "Task 실행 중에는 사용할 수 없습니다";
+    } else {
+      link.setAttribute("href", pathForTab(tab));
+      link.removeAttribute("aria-disabled");
+      link.removeAttribute("title");
+    }
+  });
+  if (tabsLockedForTask) forceTaskLockTab();
+}
+
 function setTab(tab, { pushState = false } = {}) {
   if (!TAB_TITLES[tab]) {
     tab = "yolo";
+  }
+  if (tabsLockedForTask && tab !== TASK_LOCK_TAB) {
+    forceTaskLockTab();
+    return;
   }
   activeTab = tab;
   document.body.dataset.page = tab;
@@ -441,6 +488,10 @@ let openvlaPhaseProfiles = {};
 let openvlaActivePhaseProfile = "기본";
 let openvlaInferenceProfile = "";
 let openvlaInferenceAutoTag = true;
+/** Task가 고정한 추론 Phase 프로필. 값이 있는 동안에는 어떤 경로로도 다른 프로필로 바뀌지 않는다. */
+const OPENVLA_TASK_LOCKED_PROFILE_KEY = "oap-openvla-task-locked-profile";
+// 새로고침 직후에도 고정을 유지한다. 이어갈 Task가 없으면 restoreLerobotTaskSession 이 푼다.
+let openvlaTaskLockedProfile = localStorage.getItem(OPENVLA_TASK_LOCKED_PROFILE_KEY) || "";
 let openvlaInferenceAutoSection = true;
 let openvlaSectionIds = [];
 let openvlaSection = "";
@@ -823,6 +874,10 @@ function loadOpenvlaActiveProfileView() {
 }
 
 function loadOpenvlaInferenceAutoTagPref() {
+  if (openvlaTaskLockedProfile) {
+    openvlaInferenceAutoTag = false;
+    return;
+  }
   const saved = localStorage.getItem(OPENVLA_INFERENCE_AUTO_TAG_KEY);
   if (saved === null) {
     openvlaInferenceAutoTag = true;
@@ -967,9 +1022,53 @@ async function ensureOpenvlaAdapterPickContext() {
   refreshYoloTagsForTaskSectionPick();
 }
 
+/**
+ * Task가 쓸 Phase 프로필. "Tag를 통해 자동으로 프로필 선택"과 같은 규칙에 Section 태그를
+ * 더해 고르고, 태그로 하나를 정할 수 없으면 지금 선택된 프로필을 그대로 쓴다.
+ */
+function resolveOpenvlaProfileForTask(sectionNum) {
+  const names = Object.keys(openvlaPhaseProfiles);
+  if (!names.length) return { name: "", matched: false };
+  const sectionTag = taskSectionChoiceTag(sectionNum);
+  const matched = pickOpenvlaInferenceProfileFromYolo(sectionTag ? [sectionTag] : []);
+  if (matched) return { name: matched, matched: true };
+  return { name: currentOrDefaultOpenvlaInferenceProfile(names), matched: false };
+}
+
+/** 자동 선택을 끄고 추론 프로필을 Task 종료까지 profileName 으로 고정한다. */
+function lockOpenvlaInferenceProfileForTask(profileName) {
+  const name = String(profileName || "").trim();
+  openvlaInferenceAutoTag = false;
+  localStorage.setItem(OPENVLA_INFERENCE_AUTO_TAG_KEY, "0");
+  if (name) {
+    openvlaTaskLockedProfile = name;
+    openvlaInferenceProfile = name;
+    localStorage.setItem(OPENVLA_INFERENCE_PROFILE_KEY, name);
+    localStorage.setItem(OPENVLA_TASK_LOCKED_PROFILE_KEY, name);
+  } else {
+    // 프로필이 하나도 없다: 고정할 것이 없으므로 지난 고정도 남기지 않는다.
+    openvlaTaskLockedProfile = "";
+    localStorage.removeItem(OPENVLA_TASK_LOCKED_PROFILE_KEY);
+  }
+  renderOpenvlaInferenceProfileSelect();
+  touchPlannerPanel();
+  void refreshOpenvlaInferenceMetrics();
+}
+
+/** Task 종료: 고정만 푼다. 프로필과 꺼진 자동 선택은 그대로 둔다. */
+function unlockOpenvlaInferenceProfileAfterTask() {
+  localStorage.removeItem(OPENVLA_TASK_LOCKED_PROFILE_KEY);
+  if (!openvlaTaskLockedProfile) return;
+  openvlaTaskLockedProfile = "";
+  renderOpenvlaInferenceProfileSelect();
+}
+
 async function prepareOpenvlaForTaskStart(sectionNum) {
   await ensureOpenvlaAdapterPickContext();
   disableOpenvlaInferenceAutoSectionForTask();
+  if (!openvlaTaskLockedProfile) {
+    lockOpenvlaInferenceProfileForTask(resolveOpenvlaProfileForTask(sectionNum).name);
+  }
   const adapterId = pickOpenvlaAdapterForTaskSection(sectionNum);
   if (!adapterId) {
     const label = taskSectionChoiceTag(sectionNum);
@@ -1025,8 +1124,8 @@ function applyOpenvlaAutoSectionFromYoloIfNeeded() {
   return openvlaSection !== prev;
 }
 
-function pickOpenvlaInferenceProfileFromYolo() {
-  const activeTags = yoloActiveTagNamesForProfilePick();
+function pickOpenvlaInferenceProfileFromYolo(extraTags = []) {
+  const activeTags = [...yoloActiveTagNamesForProfilePick(), ...extraTags];
   if (!activeTags.length) return null;
   const names = Object.keys(openvlaPhaseProfiles);
   if (!names.length) return null;
@@ -1058,12 +1157,17 @@ function applyOpenvlaAutoProfileFromYoloIfNeeded() {
 function syncOpenvlaInferenceProfileUi() {
   const select = document.getElementById("openvla-inference-profile");
   const checkbox = document.getElementById("openvla-inference-auto-tag");
+  const locked = Boolean(openvlaTaskLockedProfile);
+  const lockHint = locked ? "Task 실행 중에는 Phase 프로필이 고정됩니다" : "";
   if (checkbox instanceof HTMLInputElement) {
     checkbox.checked = openvlaInferenceAutoTag;
+    checkbox.disabled = locked;
+    checkbox.title = lockHint;
   }
   if (select instanceof HTMLSelectElement) {
     const names = Object.keys(openvlaPhaseProfiles);
-    select.disabled = openvlaInferenceAutoTag || !names.length;
+    select.disabled = openvlaInferenceAutoTag || !names.length || locked;
+    select.title = lockHint;
   }
 }
 
@@ -1077,7 +1181,23 @@ function onOpenvlaInferenceProfileSourceChanged() {
   void refreshOpenvlaInferenceMetrics();
 }
 
+/** 태그로 고르지 않을 때의 프로필: 현재 선택 → 저장된 선택 → 편집 중인 프로필 → 첫 프로필. */
+function currentOrDefaultOpenvlaInferenceProfile(names) {
+  if (openvlaInferenceProfile && names.includes(openvlaInferenceProfile)) {
+    return openvlaInferenceProfile;
+  }
+  const saved = localStorage.getItem(OPENVLA_INFERENCE_PROFILE_KEY);
+  if (saved && names.includes(saved)) return saved;
+  if (names.includes(openvlaActivePhaseProfile)) return openvlaActivePhaseProfile;
+  return names[0];
+}
+
 function ensureOpenvlaInferenceProfile() {
+  if (openvlaTaskLockedProfile) {
+    // 목록에서 사라졌더라도 다른 프로필로 넘어가지 않는다 (추론은 오류로 드러난다).
+    openvlaInferenceProfile = openvlaTaskLockedProfile;
+    return;
+  }
   const names = Object.keys(openvlaPhaseProfiles);
   if (!names.length) {
     openvlaInferenceProfile = "";
@@ -1089,23 +1209,8 @@ function ensureOpenvlaInferenceProfile() {
       openvlaInferenceProfile = matched;
       return;
     }
-    if (openvlaInferenceProfile && names.includes(openvlaInferenceProfile)) {
-      return;
-    }
   }
-  if (openvlaInferenceProfile && names.includes(openvlaInferenceProfile)) {
-    return;
-  }
-  const saved = localStorage.getItem(OPENVLA_INFERENCE_PROFILE_KEY);
-  if (saved && names.includes(saved)) {
-    openvlaInferenceProfile = saved;
-    return;
-  }
-  if (names.includes(openvlaActivePhaseProfile)) {
-    openvlaInferenceProfile = openvlaActivePhaseProfile;
-    return;
-  }
-  openvlaInferenceProfile = names[0];
+  openvlaInferenceProfile = currentOrDefaultOpenvlaInferenceProfile(names);
 }
 
 function getOpenvlaInferencePhaseRows() {
@@ -1141,6 +1246,13 @@ function renderOpenvlaInferenceProfileSelect() {
     opt.value = name;
     opt.textContent = name;
     opt.selected = name === selected;
+    select.appendChild(opt);
+  }
+  if (openvlaTaskLockedProfile && !names.includes(openvlaTaskLockedProfile)) {
+    const opt = document.createElement("option");
+    opt.value = openvlaTaskLockedProfile;
+    opt.textContent = `${openvlaTaskLockedProfile} (목록에 없음)`;
+    opt.selected = true;
     select.appendChild(opt);
   }
   syncOpenvlaInferenceProfileUi();
@@ -1201,6 +1313,10 @@ function bindOpenvlaInferenceProfileSelect() {
   if (!select || select.dataset.bound === "1") return;
   select.dataset.bound = "1";
   select.addEventListener("change", () => {
+    if (openvlaTaskLockedProfile) {
+      renderOpenvlaInferenceProfileSelect();
+      return;
+    }
     if (openvlaInferenceAutoTag) return;
     openvlaInferenceProfile = select.value;
     localStorage.setItem(OPENVLA_INFERENCE_PROFILE_KEY, openvlaInferenceProfile);
@@ -1641,6 +1757,10 @@ function bindOpenvlaInferenceAutoTag() {
   loadOpenvlaInferenceAutoTagPref();
   syncOpenvlaInferenceProfileUi();
   checkbox.addEventListener("change", () => {
+    if (openvlaTaskLockedProfile) {
+      syncOpenvlaInferenceProfileUi();
+      return;
+    }
     openvlaInferenceAutoTag = checkbox.checked;
     localStorage.setItem(
       OPENVLA_INFERENCE_AUTO_TAG_KEY,
@@ -1751,6 +1871,10 @@ function renderOpenvlaPhaseProfileTabs() {
 function beginOpenvlaProfileRename(profileName) {
   const bar = document.getElementById("openvla-phase-profiles");
   if (!bar || openvlaPhaseProfileRenaming) return;
+  if (openvlaTaskLockedProfile && profileName === openvlaTaskLockedProfile) {
+    setOpenvlaPhaseSaveStatus("Task가 사용 중인 프로필은 이름을 바꿀 수 없습니다", true);
+    return;
+  }
   openvlaPhaseProfileRenaming = true;
   bar.innerHTML = "";
   const input = document.createElement("input");
@@ -2665,6 +2789,9 @@ let plannerTaskUiRunning = false;
 
 function setPlannerTaskUiRunning(on) {
   plannerTaskUiRunning = Boolean(on);
+  // Task가 어떤 경로로 끝나든 프로필 고정과 탭 잠금은 여기서 풀린다.
+  if (!plannerTaskUiRunning) unlockOpenvlaInferenceProfileAfterTask();
+  setTabsLockedForTask(plannerTaskUiRunning);
   const start = document.getElementById("planner-task-start");
   const stop = document.getElementById("planner-task-stop");
   const plannerCommand = document.getElementById("planner-task-command");
@@ -3386,7 +3513,14 @@ let plannerTaskSectionDialogBound = false;
 const plannerTaskSectionDialogSession = {
   finishResolve: null,
   pendingSection: null,
+  /** 확인 단계에 표시한 Phase 프로필. Task는 표시한 그대로 고정한다. */
+  pendingProfile: "",
 };
+
+function setPlannerTaskSectionProfilePreview(text) {
+  const el = document.getElementById("planner-task-section-profile-preview");
+  if (el instanceof HTMLElement) el.textContent = text;
+}
 
 function resetPlannerTaskSectionDialogUi(dialog) {
   const title = document.getElementById("planner-task-section-dialog-title");
@@ -3403,6 +3537,7 @@ function resetPlannerTaskSectionDialogUi(dialog) {
     preview.textContent = "";
     preview.classList.remove("is-err");
   }
+  setPlannerTaskSectionProfilePreview("");
   if (confirmBtn instanceof HTMLButtonElement) confirmBtn.disabled = true;
   if (dialog instanceof HTMLDialogElement && dialog.open) {
     // no-op: state only
@@ -3422,9 +3557,20 @@ function showPlannerTaskSectionConfirmStep(sectionNum) {
   }
   if (stepPick instanceof HTMLElement) stepPick.hidden = true;
   if (stepConfirm instanceof HTMLElement) stepConfirm.hidden = false;
+  const profile = resolveOpenvlaProfileForTask(sectionNum);
+  plannerTaskSectionDialogSession.pendingProfile = profile.name;
+  if (!profile.name) {
+    setPlannerTaskSectionProfilePreview("Phase 프로필: 없음");
+  } else if (profile.matched) {
+    setPlannerTaskSectionProfilePreview(`Phase 프로필: ${profile.name}`);
+  } else {
+    setPlannerTaskSectionProfilePreview(
+      `Phase 프로필: ${profile.name}\n(태그로 정할 수 없어 현재 선택 유지)`
+    );
+  }
   if (preview instanceof HTMLElement) {
     if (adapterId) {
-      preview.textContent = adapterId;
+      preview.textContent = `추론 Adapter: ${adapterId}`;
       preview.classList.remove("is-err");
     } else {
       const label = taskSectionChoiceTag(sectionNum);
@@ -3458,6 +3604,7 @@ function bindPlannerTaskSectionDialog() {
     const resolve = session.finishResolve;
     session.finishResolve = null;
     session.pendingSection = null;
+    session.pendingProfile = "";
     if (dialog.open) dialog.close();
     resetPlannerTaskSectionDialogUi(dialog);
     resolve?.(value);
@@ -3471,6 +3618,8 @@ function bindPlannerTaskSectionDialog() {
     const sectionNum = Number(raw);
     if (!Number.isFinite(sectionNum)) return;
     session.pendingSection = sectionNum;
+    session.pendingProfile = "";
+    setPlannerTaskSectionProfilePreview("");
     const title = document.getElementById("planner-task-section-dialog-title");
     const pickEl = document.getElementById("planner-task-section-step-pick");
     const confirmEl = document.getElementById("planner-task-section-step-confirm");
@@ -3496,7 +3645,11 @@ function bindPlannerTaskSectionDialog() {
     if (session.pendingSection == null) return;
     const adapterId = pickOpenvlaAdapterForTaskSection(session.pendingSection);
     if (!adapterId) return;
-    finish({ sectionNum: session.pendingSection, adapterId });
+    finish({
+      sectionNum: session.pendingSection,
+      adapterId,
+      profileName: session.pendingProfile,
+    });
   });
 
   dialog.addEventListener("cancel", (event) => {
@@ -3509,6 +3662,7 @@ function bindPlannerTaskSectionDialog() {
     const resolve = session.finishResolve;
     session.finishResolve = null;
     session.pendingSection = null;
+    session.pendingProfile = "";
     resetPlannerTaskSectionDialogUi(dialog);
     resolve(null);
   });
@@ -3525,6 +3679,7 @@ function openPlannerTaskSectionDialog() {
     }
     session.finishResolve = resolve;
     session.pendingSection = null;
+    session.pendingProfile = "";
     resetPlannerTaskSectionDialogUi(dialog);
     if (dialog.parentElement !== document.body) {
       document.body.appendChild(dialog);
@@ -3544,31 +3699,228 @@ function openPlannerTaskSectionDialog() {
   });
 }
 
-async function runPlannerTaskStartSingleInference(sectionNum) {
-  const startBtn = document.getElementById("planner-task-start");
-  if (startBtn instanceof HTMLButtonElement) startBtn.disabled = true;
-  try {
-    const adapterId = await prepareOpenvlaForTaskStart(sectionNum);
-    appendPlannerTaskLog(`Task 시작 — Section ${sectionNum}, Adapter ${adapterId}`);
-    appendPlannerTaskLog("OpenVLA 단일 추론 실행");
-    const openvla = await runOpenvlaInferCore();
-    renderPlannerPanel(plannerPanelPayload(openvla));
-    if (openvla?.error) {
-      appendPlannerTaskLog(`OpenVLA 오류: ${openvla.error}`, { level: "err" });
-    } else {
-      appendPlannerTaskLog("OpenVLA 추론 완료", { level: "ok" });
-    }
-  } catch (err) {
-    appendPlannerTaskLog(err?.message || String(err), { level: "err" });
-  } finally {
-    if (startBtn instanceof HTMLButtonElement && !plannerTaskUiRunning) {
-      startBtn.disabled = !openvlaEngineReady;
+/* ── Task가 유지하는 LeRobot 세션 ──
+ * Task 시작부터 Stop까지 정책 실행용 프로세스(ROS/GDK·카메라·로드된 모델)를 띄워 두어
+ * LeRobot 정책이 기동 지연 없이 시작되게 한다. 세션은 정책이 실행 중이 아닐 때 로봇에
+ * 명령을 보내지 않는다. keepalive가 끊기면 세션은 스스로 종료한다. */
+const LEROBOT_SESSION_POLL_FAST_MS = 2000;
+const LEROBOT_SESSION_KEEPALIVE_MS = 15000;
+const lerobotTaskSession = {
+  held: false,
+  timer: null,
+  ready: false,
+  preloadDone: false,
+  lost: false,
+  /** 세션 기동 요청. 첫 LeRobot Policy는 이 요청이 서버에 닿은 뒤에 시작한다. */
+  startRequest: null,
+};
+
+function plannerTaskLerobotPolicyIds() {
+  const ids = new Set();
+  for (const rule of getEffectivePlannerRules() || []) {
+    for (const step of normalizeActions(rule)) {
+      const id = String(step?.policy_id || "").trim();
+      if (String(step?.kind || "") === "lerobot_policy" && id) ids.add(id);
     }
   }
+  return [...ids];
+}
+
+function holdLerobotTaskSession() {
+  window.clearTimeout(lerobotTaskSession.timer);
+  Object.assign(lerobotTaskSession, {
+    held: true,
+    timer: null,
+    ready: false,
+    preloadDone: false,
+    lost: false,
+  });
+}
+
+function scheduleLerobotTaskSessionPoll(delayMs) {
+  window.clearTimeout(lerobotTaskSession.timer);
+  lerobotTaskSession.timer = window.setTimeout(() => {
+    void pollLerobotTaskSession();
+  }, delayMs);
+}
+
+/** Log state changes; returns true once there is nothing left to wait for. */
+function noteLerobotTaskSessionStatus(status) {
+  const state = String(status?.state || "off");
+  if (state === "booting") return false;
+  if (state !== "idle" && state !== "running") {
+    if (!lerobotTaskSession.lost) {
+      lerobotTaskSession.lost = true;
+      lerobotTaskSession.ready = false;
+      appendPlannerTaskLog(
+        "LeRobot 세션이 종료되었습니다 — 이후 정책 실행은 기존 방식(실행마다 새로 기동)으로 동작합니다",
+        { level: "err" }
+      );
+    }
+    return true;
+  }
+  lerobotTaskSession.lost = false;
+  if (!lerobotTaskSession.ready) {
+    lerobotTaskSession.ready = true;
+    const after = Number(status.ready_after_s);
+    appendPlannerTaskLog(
+      Number.isFinite(after) && after > 0
+        ? `LeRobot 세션 준비 완료 (기동 ${after.toFixed(1)}초)`
+        : "LeRobot 세션 준비 완료",
+      { level: "ok" }
+    );
+  }
+  if (!lerobotTaskSession.preloadDone && Number(status.preload_pending) === 0) {
+    lerobotTaskSession.preloadDone = true;
+    const cached = Array.isArray(status.cached_models) ? status.cached_models.length : 0;
+    appendPlannerTaskLog(`LeRobot 체크포인트 ${cached}개 로드 완료`, { level: "ok" });
+    const failed = Object.keys(status.preload_errors || {});
+    if (failed.length) {
+      appendPlannerTaskLog(`LeRobot 체크포인트 ${failed.length}개 로드 실패: ${failed.join(", ")}`, {
+        level: "err",
+      });
+    }
+  }
+  return lerobotTaskSession.preloadDone;
+}
+
+async function pollLerobotTaskSession() {
+  if (!lerobotTaskSession.held) return;
+  let settled = false;
+  try {
+    const status = await lerobotPolicyFetch("/api/lerobot/session?keepalive=true");
+    if (!lerobotTaskSession.held) return;
+    settled = noteLerobotTaskSessionStatus(status);
+  } catch {
+    /* 다음 주기에 다시 시도 */
+  }
+  if (lerobotTaskSession.held) {
+    scheduleLerobotTaskSessionPoll(
+      settled ? LEROBOT_SESSION_KEEPALIVE_MS : LEROBOT_SESSION_POLL_FAST_MS
+    );
+  }
+}
+
+async function startLerobotTaskSession() {
+  holdLerobotTaskSession();
+  appendPlannerTaskLog("LeRobot 세션 기동 — 정책이 바로 실행되도록 미리 준비합니다");
+  try {
+    const status = await lerobotPolicyFetch("/api/lerobot/session/start", {
+      method: "POST",
+      body: JSON.stringify({ policies: plannerTaskLerobotPolicyIds(), preload_all: true }),
+    });
+    if (!lerobotTaskSession.held) return;
+    noteLerobotTaskSessionStatus(status);
+    scheduleLerobotTaskSessionPoll(LEROBOT_SESSION_POLL_FAST_MS);
+  } catch (err) {
+    if (!lerobotTaskSession.held) return;
+    lerobotTaskSession.lost = true;
+    appendPlannerTaskLog(
+      `LeRobot 세션을 시작하지 못했습니다 — 정책 실행은 기존 방식으로 동작합니다: ${err?.message || err}`,
+      { level: "err" }
+    );
+  }
+}
+
+async function stopLerobotTaskSession() {
+  lerobotTaskSession.held = false;
+  window.clearTimeout(lerobotTaskSession.timer);
+  lerobotTaskSession.timer = null;
+  try {
+    const result = await lerobotPolicyFetch("/api/lerobot/session/stop", {
+      method: "POST",
+      body: "{}",
+    });
+    if (result?.stopped) appendPlannerTaskLog("LeRobot 세션 종료");
+  } catch (err) {
+    appendPlannerTaskLog(`LeRobot 세션 종료 실패: ${err?.message || err}`, { level: "err" });
+  }
+  await lerobotPolicyLoad();
+}
+
+/** After a page reload the session may still be up; give the user its Stop back. */
+async function restoreLerobotTaskSession() {
+  let status = null;
+  try {
+    status = await lerobotPolicyFetch("/api/lerobot/session");
+  } catch {
+    /* 세션 API를 쓸 수 없으면 기존 동작 그대로 */
+  }
+  if (plannerTaskUiRunning) return;
+  if (!status || status.state === "off") {
+    // 이어갈 Task가 없다: 지난 Task가 남긴 프로필 고정을 푼다.
+    unlockOpenvlaInferenceProfileAfterTask();
+    return;
+  }
+  holdLerobotTaskSession();
+  setPlannerTaskUiRunning(true);
+  appendPlannerTaskLog("실행 중인 LeRobot 세션에 다시 연결했습니다 — Stop 으로 종료할 수 있습니다");
+  appendPlannerTaskLog("Phase 연동은 이어지지 않습니다 — Stop 후 Task를 다시 시작하세요", {
+    level: "err",
+  });
+  if (openvlaTaskLockedProfile) {
+    appendPlannerTaskLog(`Phase 프로필 고정 유지: ${openvlaTaskLockedProfile}`);
+  }
+  noteLerobotTaskSessionStatus(status);
+  scheduleLerobotTaskSessionPoll(LEROBOT_SESSION_POLL_FAST_MS);
+}
+
+let plannerTaskEnding = false;
+
+async function endPlannerTask(reason, { level = "info" } = {}) {
+  if (plannerTaskEnding || (!plannerTaskUiRunning && !lerobotTaskSession.held)) return;
+  plannerTaskEnding = true;
+  const stop = document.getElementById("planner-task-stop");
+  if (stop instanceof HTMLButtonElement) stop.disabled = true;
+  try {
+    appendPlannerTaskLog(reason, { level });
+    await stopLerobotTaskSession();
+  } finally {
+    plannerTaskEnding = false;
+    setPlannerTaskUiRunning(false);
+  }
+}
+
+/**
+ * Task 시작: LeRobot 세션을 올리고 Phase 흐름을 돌린다 (OpenVLA 탐지 → 현재 Phase의
+ * 동작 실행 → 움직임이 멎으면 다시 탐지). Stop 또는 실패까지 이어진다.
+ */
+async function runPlannerTaskStart(sectionNum, { profileName = "" } = {}) {
+  setPlannerTaskUiRunning(true);
+  refreshPlannerTaskLog();
+  // 창에 표시한 프로필 그대로 고정한다. 이후 Task 종료까지 바뀌지 않는다.
+  lockOpenvlaInferenceProfileForTask(
+    profileName || resolveOpenvlaProfileForTask(sectionNum).name
+  );
+  lerobotTaskSession.startRequest = startLerobotTaskSession();
+  let failure = "";
+  let aborted = false;
+  try {
+    const adapterId = await prepareOpenvlaForTaskStart(sectionNum);
+    appendPlannerTaskLog(
+      `Task 시작 — Section ${sectionNum}, Adapter ${adapterId}, ` +
+        `Phase 프로필 ${openvlaTaskLockedProfile || "없음"} (Task 종료까지 고정)`
+    );
+    const result = await runPlannerTaskFlow();
+    aborted = result.aborted;
+    failure = result.failure;
+  } catch (err) {
+    failure = err?.message || String(err);
+  }
+  // Stop으로 끝났다면 Stop 버튼 쪽에서 Task를 종료한다.
+  if (aborted) return;
+  if (failure) appendPlannerTaskLog(failure, { level: "err" });
+  await endPlannerTask("Task 중단 — Task 종료", { level: "err" });
 }
 
 document.getElementById("planner-task-start")?.addEventListener("click", () => {
   if (!openvlaEngineReady || plannerTaskUiRunning || openvlaBusy) return;
+  if (isPlannerTaskRunning()) {
+    appendPlannerTaskLog("이전 Task를 아직 정리하는 중입니다 — 잠시 후 다시 시작하세요", {
+      level: "err",
+    });
+    return;
+  }
   const instruction = openvlaInstructionValue();
   if (!instruction) {
     const plannerCommand = document.getElementById("planner-task-command");
@@ -3580,13 +3932,38 @@ document.getElementById("planner-task-start")?.addEventListener("click", () => {
   void (async () => {
     const choice = await openPlannerTaskSectionDialog();
     if (!choice?.sectionNum) return;
-    await runPlannerTaskStartSingleInference(choice.sectionNum);
+    await runPlannerTaskStart(choice.sectionNum, {
+      profileName: choice.profileName,
+    });
   })();
 });
 
-document.getElementById("planner-task-stop")?.addEventListener("click", () => {
-  stopPlannerTask("사용자 Stop — Task 중단");
+document.getElementById("planner-task-stop")?.addEventListener("click", (event) => {
+  if (event.currentTarget instanceof HTMLButtonElement) event.currentTarget.disabled = true;
+  void (async () => {
+    // 먼저 로봇을 멈추고(Policy·허리 이동), 그다음 세션을 내리고 잠금을 푼다.
+    await stopPlannerTask("사용자 Stop — Task 중단");
+    await endPlannerTask("사용자 Stop — Task 종료");
+  })();
 });
+
+/**
+ * Phase 연동 설정의 LeRobot Policy 「중지」: LeRobot 탭의 「중지」처럼 Policy를 멈추고,
+ * 어느 카드에서 눌렀든 Task 전체를 끝낸다.
+ * @returns {Promise<boolean>} Policy 중지 요청이 성공했는지
+ */
+async function stopLerobotPolicyAndEndTask() {
+  // Task 흐름을 먼저 끊는다: 멈춘 뒤에 흐름이 다음 Policy를 다시 시작하면 안 된다.
+  await stopPlannerTask("LeRobot Policy 중지 — Task 중단");
+  const stopped = await lerobotPolicyStop({ force: true });
+  if (!stopped) {
+    appendPlannerTaskLog("LeRobot Policy 중지 요청 실패 — LeRobot 탭에서 상태를 확인하세요", {
+      level: "err",
+    });
+  }
+  await endPlannerTask("LeRobot Policy 중지 — Task 종료");
+  return stopped;
+}
 
 document.getElementById("openvla-instruction")?.addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
@@ -3854,29 +4231,33 @@ setPlannerPaneChangeListener((paneId) => {
 setPlannerLerobotGapClient({ apiPost });
 initPlannerPanel();
 initPlannerTaskSettings();
-setPlannerTaskSettingsDeps({ getOpenvlaPhaseProfileName: getOpenvlaInferenceProfileName });
+setPlannerTaskSettingsDeps({
+  getOpenvlaPhaseProfileName: getOpenvlaInferenceProfileName,
+  stopLerobotPolicyAndEndTask,
+});
 initPlannerTaskLog();
 void initPlannerTaskRulesCache();
 setPlannerTaskRunnerDeps({
   api,
   apiPost,
-  openvlaInstructionValue,
   getOpenvlaInferenceProfileName,
   getOpenvlaInferencePhaseRows,
   runOpenvlaInferCore,
   renderPlannerAfterOpenvla: (openvla) => {
     renderPlannerPanel(plannerPanelPayload(openvla));
   },
-  renderPlannerPanel: () => {
-    renderPlannerPanel(plannerPanelPayload(openvlaPinned ?? lastLiveBody?.openvla));
-  },
   lerobotPolicyPlay,
   lerobotPolicyStop,
   lerobotPolicyLoad,
-  setTaskUiRunning: setPlannerTaskUiRunning,
-  prepareOpenvlaForTaskStart,
+  lerobotSessionStarted: () => lerobotTaskSession.startRequest,
+  applyOpenvlaSection: async (section) => {
+    const id = String(section || "").trim();
+    await applyOpenvlaSection(id);
+    return Boolean(id) && openvlaSection === id && openvlaServerSection === id;
+  },
 });
 initLerobotPolicyPanel();
+void restoreLerobotTaskSession();
 bootstrap();
 
 
@@ -4253,7 +4634,7 @@ function lerobotReadSettingsFromForm() {
   return merged;
 }
 
-function lerobotRunRequestBody(policyId) {
+function lerobotRunRequestBody(policyId, { motionSpeed } = {}) {
   const form = lerobotPolicyEl("lerobot-run-settings");
   if (form) {
     const speedEl = form.elements.namedItem("motion_speed_precise");
@@ -4264,7 +4645,7 @@ function lerobotRunRequestBody(policyId) {
         : slider instanceof HTMLInputElement
           ? slider.value
           : "";
-    if (raw !== "") {
+    if (raw !== "" && motionSpeed == null) {
       lerobotCommitMotionSpeed(Number(raw));
     }
   }
@@ -4273,6 +4654,9 @@ function lerobotRunRequestBody(policyId) {
   const arm = rt.arm_action_postprocess;
   if (arm) {
     rt.arm_action_postprocess = { ...arm };
+  }
+  if (motionSpeed != null && Number.isFinite(Number(motionSpeed))) {
+    rt.motion_speed = lerobotClampArmLead(Number(motionSpeed));
   }
   const body = {
     policy: policyId,
@@ -4641,7 +5025,7 @@ async function lerobotPolicyLoad() {
   }
 }
 
-async function lerobotPolicyPlay(policyId, { silent = false } = {}) {
+async function lerobotPolicyPlay(policyId, { silent = false, motionSpeed } = {}) {
   if (lerobotPolicyState.busy && !silent) return false;
   if (!silent && !lerobotHandMappingFileForPolicy(policyId)) {
     if (!lerobotConfirmRunWithoutHandMapping(policyId)) {
@@ -4656,7 +5040,7 @@ async function lerobotPolicyPlay(policyId, { silent = false } = {}) {
   try {
     await lerobotPolicyFetch("/api/lerobot/policies/run", {
       method: "POST",
-      body: JSON.stringify(lerobotRunRequestBody(policyId)),
+      body: JSON.stringify(lerobotRunRequestBody(policyId, { motionSpeed })),
     });
     lerobotPolicyState.running = true;
     lerobotPolicyState.runningPolicy = policyId;
@@ -4677,20 +5061,28 @@ async function lerobotPolicyPlay(policyId, { silent = false } = {}) {
     return false;
   } finally {
     lerobotPolicyState.busy = false;
-    if (!plannerTaskUiRunning) {
+    // Task 실행 중이라도 LeRobot 탭에서 직접 누른 실행/중지는 목록을 갱신한다.
+    if (!silent || !plannerTaskUiRunning) {
       await lerobotPolicyLoad();
     }
   }
 }
 
-async function lerobotPolicyStop({ silent = false } = {}) {
-  if (lerobotPolicyState.busy && !silent) return;
+/**
+ * @param {{ silent?: boolean, force?: boolean }} [options] force: 다른 요청이 진행 중이어도
+ *   중지 요청을 건너뛰지 않는다.
+ * @returns {Promise<boolean>} 중지 요청이 성공했는지
+ */
+async function lerobotPolicyStop({ silent = false, force = false } = {}) {
+  if (lerobotPolicyState.busy && !silent && !force) return false;
   lerobotPolicyState.busy = true;
   if (!silent) {
     lerobotPolicyRenderList();
   }
+  let stopped = false;
   try {
     await lerobotPolicyFetch("/api/lerobot/policies/stop", { method: "POST", body: "{}" });
+    stopped = true;
     lerobotPolicyState.running = false;
     lerobotPolicyState.runningPolicy = "";
     lerobotPolicyStopPoll();
@@ -4703,10 +5095,12 @@ async function lerobotPolicyStop({ silent = false } = {}) {
     }
   } finally {
     lerobotPolicyState.busy = false;
-    if (!plannerTaskUiRunning) {
+    // Task 실행 중이라도 LeRobot 탭에서 직접 누른 실행/중지는 목록을 갱신한다.
+    if (!silent || !plannerTaskUiRunning) {
       await lerobotPolicyLoad();
     }
   }
+  return stopped;
 }
 
 function lerobotPolicyStartPoll() {
