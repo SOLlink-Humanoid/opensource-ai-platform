@@ -40,6 +40,11 @@ export function phaseNumberFromModelTail(raw, rows) {
 }
 
 export function openvlaPhaseRoundedNumber(v, rows) {
+  const phaseAction = v.predicted_phase_action ?? [];
+  if (phaseAction.length) {
+    const fromHead = phaseNumberFromModelTail(phaseAction[phaseAction.length - 1], rows);
+    if (fromHead != null) return fromHead;
+  }
   const action = v.predicted_action ?? [];
   if (action.length) {
     const fromTail = phaseNumberFromModelTail(action[action.length - 1], rows);
@@ -69,6 +74,10 @@ export function openvlaPhaseRawSignals(v) {
   }
   push(v.phase_text);
   push(v.predicted_phase?.raw_text);
+  const phaseAction = v.predicted_phase_action ?? [];
+  for (const raw of phaseAction) {
+    push(raw);
+  }
   const action = v.predicted_action ?? [];
   for (let i = action.length - 1; i >= 0; i -= 1) {
     if (typeof action[i] === "string") {
@@ -132,7 +141,9 @@ export function formatOpenvlaResultPhaseText(v, rows) {
 export function openvlaHasResultPhase(v) {
   return Boolean(
     v?.ready &&
-      (Boolean(v.predicted_action?.length) ||
+      (Boolean(v.predicted_joints?.length) ||
+        Boolean(v.predicted_action?.length) ||
+        Boolean(v.predicted_phase_action?.length) ||
         v.phase_index != null ||
         v.phase_text != null ||
         v.predicted_phase?.raw_text != null)

@@ -179,6 +179,8 @@ class OpenVLAState(BaseModel):
     joint_error_sum: float | None = None
     error_trend: str = "unknown"
     predicted_action: list[float] = Field(default_factory=list)
+    predicted_joints: list[float] = Field(default_factory=list)
+    predicted_phase_action: list[float] = Field(default_factory=list)
     target_joints: dict[str, float] = Field(default_factory=dict)
     inferred_joints_by_part: dict[str, list[str]] = Field(default_factory=dict)
     predicted_phase: PredictedPhaseModel | None = None

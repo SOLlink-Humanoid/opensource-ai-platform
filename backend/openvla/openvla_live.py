@@ -14,6 +14,8 @@ from web.openvla.action_parser import (
     resolve_predicted_phase,
     sanitize_g2_phase_text,
 )
+from shared.action_layout import load_action_layout
+
 from web.openvla.openvla_engine import OpenVLAEngine
 from web.openvla.openvla_image import bgr_to_openvla_pil
 
@@ -37,6 +39,8 @@ class OpenVLALiveSnapshot:
     joint_error_sum: float
     error_trend: ErrorTrend
     predicted_action: list[float | str]
+    predicted_joints: list[float] | None = None
+    predicted_phase_action: list[float] | None = None
     predicted_phase: dict[str, Any] | None = None
     target_phase_pose: dict[str, Any] | None = None
     closest_pose: dict[str, Any] | None = None
@@ -193,7 +197,13 @@ class OpenVLALiveWorker:
             phases,
             phase_text=display_phase,
         )
-        predicted_action: list[float | str] = list(inference.joint_values)
+        layout = load_action_layout()
+        joints_raw = [float(v) for v in inference.joint_values]
+        phase_raw = [float(v) for v in (inference.phase_values or [])]
+        if not phase_raw and len(joints_raw) == layout.openvla_dim:
+            phase_raw = [joints_raw[-1]]
+            joints_raw = joints_raw[: layout.vector_dim]
+        predicted_action: list[float | str] = joints_raw
 
         error_sum = _joint_error_sum(target_map, current, self._joint_names)
         trend = self._error_trend(current, error_sum)
@@ -213,6 +223,8 @@ class OpenVLALiveWorker:
             joint_error_sum=error_sum,
             error_trend=trend,
             predicted_action=predicted_action,
+            predicted_joints=joints_raw,
+            predicted_phase_action=phase_raw,
             inferred_joints_by_part=inferred_joints_by_part(
                 predicted_action,
                 action_arm=self._action_arm,

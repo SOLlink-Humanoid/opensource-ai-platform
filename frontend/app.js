@@ -795,6 +795,37 @@ function scoreOpenvlaProfileTagsAgainstActiveTags(profileName, activeTags) {
   return score;
 }
 
+function openvlaSectionSizeSuffix(profileName) {
+  const n = String(profileName || "").toLowerCase();
+  if (n.includes("big")) return "big";
+  if (n.includes("small") || n.includes("horizon")) return "small";
+  return null;
+}
+
+function resolveOpenvlaSectionForProfile(profileName, currentSection) {
+  const suffix = openvlaSectionSizeSuffix(profileName);
+  if (!suffix || !openvlaSectionIds.length) {
+    return currentSection;
+  }
+  const cur = String(currentSection || "").trim();
+  const stage = cur.split("-")[0] || "1";
+  const candidate = `${stage}-${suffix}`;
+  if (openvlaSectionIds.includes(candidate)) return candidate;
+  const match = openvlaSectionIds.find((id) => id.endsWith(`-${suffix}`));
+  return match || currentSection;
+}
+
+function syncOpenvlaSectionWithInferenceProfile() {
+  if (!openvlaSectionIds.length) return;
+  ensureOpenvlaInferenceProfile();
+  const profile = getOpenvlaInferenceProfileName() || openvlaActivePhaseProfile;
+  const next = resolveOpenvlaSectionForProfile(profile, openvlaSection);
+  if (!next || next === openvlaSection) return;
+  openvlaSection = next;
+  renderOpenvlaSectionSelect();
+  void applyOpenvlaSection(next);
+}
+
 function pickOpenvlaInferenceProfileFromYolo() {
   const activeTags = yoloActiveTagNamesForProfilePick();
   if (!activeTags.length) return null;
@@ -818,6 +849,7 @@ function applyOpenvlaAutoProfileFromYoloIfNeeded() {
   const changed = openvlaInferenceProfile !== prev;
   if (changed) {
     renderOpenvlaInferenceProfileSelect();
+    syncOpenvlaSectionWithInferenceProfile();
     touchPlannerPanel();
     void refreshOpenvlaInferenceMetrics();
   }
@@ -929,9 +961,8 @@ async function refreshOpenvlaInferenceMetrics() {
     return;
   }
   try {
-    const actionTail = base.predicted_action?.length
-      ? base.predicted_action[base.predicted_action.length - 1]
-      : null;
+    const phaseRaw = openvlaRawPhase(base);
+    const actionTail = phaseRaw.length ? phaseRaw[phaseRaw.length - 1] : null;
     const phaseRows = getOpenvlaInferencePhaseRows();
     const scaledPhase =
       actionTail != null && actionTail !== ""
@@ -971,6 +1002,7 @@ function bindOpenvlaInferenceProfileSelect() {
     if (openvlaInferenceAutoTag) return;
     openvlaInferenceProfile = select.value;
     localStorage.setItem(OPENVLA_INFERENCE_PROFILE_KEY, openvlaInferenceProfile);
+    syncOpenvlaSectionWithInferenceProfile();
     touchPlannerPanel();
     void refreshOpenvlaInferenceMetrics();
   });
@@ -1055,6 +1087,7 @@ async function loadOpenvlaSections() {
       openvlaSection = openvlaSectionIds.includes(saved) ? saved : first;
     }
     renderOpenvlaSectionSelect();
+    syncOpenvlaSectionWithInferenceProfile();
     if (openvlaSection && openvlaSection !== openvlaServerSection) {
       await applyOpenvlaSection(openvlaSection);
     }
@@ -2109,7 +2142,45 @@ function openvlaPartMoveCheckbox(part) {
 
 function openvlaMoveResultKey(v) {
   if (!v?.ready) return "";
-  return `${v.frame_id ?? ""}|${JSON.stringify(v.predicted_action ?? [])}`;
+  const joints = openvlaRawJoints(v);
+  const phase = openvlaRawPhase(v);
+  return `${v.frame_id ?? ""}|${JSON.stringify(joints)}|${JSON.stringify(phase)}`;
+}
+
+function openvlaRawJoints(v) {
+  const joints = v?.predicted_joints;
+  if (Array.isArray(joints) && joints.length) return joints;
+  const action = v?.predicted_action ?? [];
+  if (action.length > 16) return action.slice(0, 16);
+  return action;
+}
+
+function openvlaRawPhase(v) {
+  const phase = v?.predicted_phase_action;
+  if (Array.isArray(phase) && phase.length) return phase;
+  const action = v?.predicted_action ?? [];
+  if (action.length > 16) return [action[action.length - 1]];
+  return [];
+}
+
+function renderOpenvlaRawPanels(v, hasResult) {
+  const jointsEl = document.getElementById("openvla-action-joints");
+  const phaseEl = document.getElementById("openvla-action-phase");
+  if (!(jointsEl instanceof HTMLElement) || !(phaseEl instanceof HTMLElement)) return;
+  if (!hasResult) {
+    jointsEl.textContent = "추론을 실행하면 관절 출력이 표시됩니다.";
+    phaseEl.textContent = "추론을 실행하면 Phase 출력이 표시됩니다.";
+    return;
+  }
+  jointsEl.textContent = JSON.stringify(openvlaRawJoints(v), null, 2);
+  phaseEl.textContent = JSON.stringify(openvlaRawPhase(v), null, 2);
+}
+
+function clearOpenvlaRawPanels() {
+  const jointsEl = document.getElementById("openvla-action-joints");
+  const phaseEl = document.getElementById("openvla-action-phase");
+  if (jointsEl instanceof HTMLElement) jointsEl.textContent = "";
+  if (phaseEl instanceof HTMLElement) phaseEl.textContent = "";
 }
 
 function openvlaPhasePoseMetricCount(pose) {
@@ -2206,11 +2277,10 @@ function collectOpenvlaMoveTargets(openvla) {
 }
 
 function renderOpenvla(v) {
-  const rawEl = document.getElementById("openvla-action");
   const phaseEl = document.getElementById("openvla-result-phase");
 
   if (v?.engine_status === "loading") {
-    if (rawEl) rawEl.textContent = "";
+    clearOpenvlaRawPanels();
     if (phaseEl) phaseEl.textContent = "—";
     clearOpenvlaPhasePartErrors();
     return;
@@ -2222,17 +2292,13 @@ function renderOpenvla(v) {
       phaseEl.classList.remove("openvla-phase-error");
       phaseEl.textContent = errText;
     }
-    if (rawEl) rawEl.textContent = "";
+    clearOpenvlaRawPanels();
     clearOpenvlaPhasePartErrors();
     return;
   }
 
   const hasResult = openvlaHasResultPhase(v);
-  if (rawEl) {
-    rawEl.textContent = hasResult
-      ? JSON.stringify(v.predicted_action ?? [], null, 2)
-      : "추론을 실행하면 raw action이 표시됩니다.";
-  }
+  renderOpenvlaRawPanels(v, hasResult);
   setOpenvlaResultPhase(phaseEl, v, hasResult);
   renderOpenvlaPhasePartErrors(v, v.target_phase_pose, hasResult);
   syncOpenvlaMotionControls(v);
@@ -2736,8 +2802,10 @@ async function runOpenvlaInference() {
   if (sectionSelect instanceof HTMLSelectElement) {
     sectionSelect.disabled = true;
   }
-  const rawEl = document.getElementById("openvla-action");
-  if (rawEl) rawEl.textContent = "…";
+  const jointsEl = document.getElementById("openvla-action-joints");
+  const phaseRawEl = document.getElementById("openvla-action-phase");
+  if (jointsEl instanceof HTMLElement) jointsEl.textContent = "…";
+  if (phaseRawEl instanceof HTMLElement) phaseRawEl.textContent = "…";
   const openvla = await runOpenvlaInferCore();
   renderPlannerPanel(plannerPanelPayload(openvla));
   if (btn instanceof HTMLButtonElement) {

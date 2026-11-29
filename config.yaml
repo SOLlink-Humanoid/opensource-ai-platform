@@ -23,7 +23,7 @@ openvla:
   enabled: true
   instruction: pick up the box
   interval_sec: 2.5
-  section: "1"
+  section: "1-big"
   # version: v7
   device: cuda
   live: true

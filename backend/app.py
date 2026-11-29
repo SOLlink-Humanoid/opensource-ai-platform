@@ -209,6 +209,8 @@ def _snap_to_openvla_state(
         joint_error_sum=snap.joint_error_sum,
         error_trend=snap.error_trend,
         predicted_action=list(snap.predicted_action),
+        predicted_joints=list(snap.predicted_joints or snap.predicted_action or []),
+        predicted_phase_action=list(snap.predicted_phase_action or []),
         target_joints=dict(snap.target_joints),
         inferred_joints_by_part=dict(snap.inferred_joints_by_part or {}),
         predicted_phase=(

@@ -7,6 +7,7 @@ import logging
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from PIL import Image
 
@@ -16,9 +17,14 @@ from .action_parser import phase_text_from_action_tail
 from .openvla_offline import ensure_custom_code, ensure_model_root
 from .openvla_section_bundle import (
     adapter_key,
+    initial_active_section,
+    is_paired_adapter_path,
     is_section_bundle,
     list_section_ids,
-    read_sections_manifest,
+    manifest_uses_paired_adapters,
+    normalize_section_id,
+    paired_section_dirs,
+    resolve_bundle_manifest,
 )
 
 _log = logging.getLogger(__name__)
@@ -58,6 +64,7 @@ class OpenVLAInference:
     joint_values: list[float]
     phase_text: str | None
     section: str | None = None
+    phase_values: list[float] | None = None
 
 
 def _regression_action_dim(model_dir: Path, head_path: Path) -> int:
@@ -117,6 +124,15 @@ class _ActionHead:
         return self.net(hidden.float())
 
 
+@dataclass
+class _PairedSection:
+    section_id: str
+    joints_adapter: str
+    phase_adapter: str
+    joints_head: _ActionHead
+    phase_head: _ActionHead
+
+
 class OpenVLAEngine:
     def __init__(
         self,
@@ -138,6 +154,9 @@ class OpenVLAEngine:
         self._section_bundle = False
         self._bundle_sections: list[str] = []
         self._section_heads: dict[str, _ActionHead] = {}
+        self._paired_sections: dict[str, _PairedSection] = {}
+        self._paired_bundle = False
+        self._bundle_active_on_load: str | None = None
         self._active_section: str | None = None
         self._loaded_version: str | None = None
         self._load_lock = threading.RLock()
@@ -224,7 +243,7 @@ class OpenVLAEngine:
         ).to(self.device)
 
     def _known_section(self, section: str | None) -> str | None:
-        requested = (section or "").strip()
+        requested = normalize_section_id(str(section or "").strip())
         if not requested or not self._bundle_sections:
             return requested or None
         if requested in self._bundle_sections:
@@ -233,32 +252,196 @@ class OpenVLAEngine:
         for sid in self._bundle_sections:
             if adapter_key(sid) == key:
                 return sid
+        if requested.isdigit():
+            prefix = f"{requested}-"
+            matches = [sid for sid in self._bundle_sections if sid.startswith(prefix)]
+            if len(matches) == 1:
+                return matches[0]
+            for suffix in ("big", "small"):
+                candidate = f"{requested}-{suffix}"
+                if candidate in matches:
+                    return candidate
         return None
 
     def _fallback_section(self, section: str | None) -> str:
         """Use the requested adapter when it exists, otherwise the first one in the bundle."""
+        requested = normalize_section_id(str(section or "").strip())
         chosen = self._known_section(section)
         if chosen:
             return chosen
+        if (
+            self._bundle_active_on_load
+            and self._bundle_active_on_load in self._bundle_sections
+        ):
+            if requested:
+                _log.warning(
+                    "OpenVLA section %r is not in this bundle; using manifest active_on_load %r",
+                    requested,
+                    self._bundle_active_on_load,
+                )
+            return self._bundle_active_on_load
         if self._bundle_sections:
+            if requested:
+                _log.warning(
+                    "OpenVLA section %r is not in this bundle; using first section %r",
+                    requested,
+                    self._bundle_sections[0],
+                )
             return self._bundle_sections[0]
         return (section or self._default_section or "1").strip() or "1"
 
+    def _resolve_active_section_id(self, section: str) -> str:
+        text = normalize_section_id(str(section).strip())
+        chosen = self._known_section(text)
+        if chosen:
+            return chosen
+        if text in self._bundle_sections:
+            return text
+        key = adapter_key(text)
+        for sid in self._bundle_sections:
+            if adapter_key(sid) == key:
+                return sid
+        if self._paired_bundle and text in self._paired_sections:
+            return text
+        raise KeyError(f"Unknown section {section!r}")
+
     def _activate_section_locked(self, section: str) -> None:
-        name = adapter_key(section)
+        section_id = self._resolve_active_section_id(section)
+        if self._paired_bundle:
+            if section_id not in self._paired_sections:
+                known = ", ".join(self._bundle_sections)
+                raise KeyError(f"Unknown section {section!r}; available: {known}")
+            self._active_section = section_id
+            self._head = None
+            return
+        name = adapter_key(section_id)
         if name not in self._section_heads:
             known = ", ".join(self._bundle_sections) or ", ".join(self._section_heads)
             raise KeyError(f"Unknown section {section!r}; available: {known}")
         if hasattr(self._model, "set_adapter"):
             self._model.set_adapter(name)
         self._head = self._section_heads[name]
-        self._active_section = None
-        for sid in self._bundle_sections:
-            if adapter_key(sid) == name:
-                self._active_section = sid
-                break
-        if self._active_section is None:
-            self._active_section = str(section).strip()
+        self._active_section = section_id
+
+    def _pool_forward(self, moved: dict[str, Any]):
+        outputs = self._model(
+            input_ids=moved.get("input_ids"),
+            attention_mask=moved.get("attention_mask"),
+            pixel_values=moved.get("pixel_values"),
+            output_hidden_states=True,
+            return_dict=True,
+        )
+        hidden = outputs.hidden_states[-1]
+        return pool_last_token(hidden, moved.get("attention_mask"))
+
+    def _predict_paired_heads(self, moved: dict[str, Any]) -> OpenVLAInference:
+        assert self._active_section is not None
+        pair = self._paired_sections[self._active_section]
+        if hasattr(self._model, "set_adapter"):
+            self._model.set_adapter(pair.joints_adapter)
+        joint_values = [
+            float(v) for v in pair.joints_head(self._pool_forward(moved))[0].float().cpu().tolist()
+        ]
+        if hasattr(self._model, "set_adapter"):
+            self._model.set_adapter(pair.phase_adapter)
+        phase_values = [
+            float(v) for v in pair.phase_head(self._pool_forward(moved))[0].float().cpu().tolist()
+        ]
+        phase_text = (
+            phase_text_from_action_tail(phase_values) if phase_values else None
+        )
+        return OpenVLAInference(
+            joint_values=joint_values,
+            phase_text=phase_text,
+            phase_values=phase_values,
+            section=self._active_section,
+        )
+
+    def _load_paired_section_bundle(
+        self, version: str, bundle_dir: Path, manifest: dict[str, Any]
+    ) -> None:
+        from peft import PeftModel
+        from transformers import AutoModelForVision2Seq, AutoProcessor
+
+        import torch
+
+        adapters = list(manifest.get("adapters") or [])
+        if not adapters:
+            raise ValueError(f"No adapters in {bundle_dir}")
+        ensure_custom_code(bundle_dir / "base")
+        self.device = self._resolve_device()
+        dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
+        low_cpu_mem = self.device != "cuda"
+        local_only = True
+        processor = AutoProcessor.from_pretrained(
+            str(bundle_dir / "base"),
+            trust_remote_code=True,
+            local_files_only=local_only,
+        )
+        model = AutoModelForVision2Seq.from_pretrained(
+            str(bundle_dir / "base"),
+            trust_remote_code=True,
+            torch_dtype=dtype,
+            low_cpu_mem_usage=low_cpu_mem,
+            local_files_only=local_only,
+        )
+        peft_entries: list[tuple[str, Path]] = []
+        paired_sections: dict[str, _PairedSection] = {}
+        for item in adapters:
+            rel = str(item.get("path") or "").strip()
+            section = str(item.get("section") or "").strip()
+            if not rel or not section:
+                continue
+            adapter_dir = bundle_dir / rel
+            sub = paired_section_dirs(adapter_dir)
+            if sub is None:
+                raise ValueError(f"Expected joints/phase pair under {adapter_dir}")
+            joints_dir, phase_dir = sub
+            joints_name = f"{adapter_key(section)}-joints"
+            phase_name = f"{adapter_key(section)}-phase"
+            peft_entries.append((joints_name, joints_dir))
+            peft_entries.append((phase_name, phase_dir))
+            paired_sections[section] = _PairedSection(
+                section_id=section,
+                joints_adapter=joints_name,
+                phase_adapter=phase_name,
+                joints_head=self._load_action_head(joints_dir),
+                phase_head=self._load_action_head(phase_dir),
+            )
+        if not peft_entries:
+            raise ValueError(f"No paired adapters in {bundle_dir}")
+        first_name, first_path = peft_entries[0]
+        peft = PeftModel.from_pretrained(
+            model,
+            str(first_path),
+            adapter_name=first_name,
+            is_trainable=False,
+        )
+        for name, path in peft_entries[1:]:
+            peft.load_adapter(str(path), adapter_name=name, is_trainable=False)
+        peft.to(self.device)
+        peft.eval()
+        self._processor = processor
+        self._model = peft
+        self._paired_sections = paired_sections
+        self._paired_bundle = True
+        self._section_heads = {}
+        self._head = None
+        self._section_bundle = True
+        self._bundle_sections = list_section_ids(manifest)
+        self._bundle_active_on_load = initial_active_section(manifest)
+        if not self._bundle_sections:
+            raise ValueError(f"No section ids in {bundle_dir}")
+        self._loaded_version = version
+        self._default_section = self._fallback_section(self._default_section)
+        self._activate_section_locked(self._default_section)
+        self.last_error = None
+        _log.info(
+            "Loaded paired section bundle %s (sections=%s, active=%s)",
+            version,
+            ",".join(self._bundle_sections),
+            self._active_section,
+        )
 
     def _load_section_bundle(self, version: str, bundle_dir: Path) -> None:
         from peft import PeftModel
@@ -267,7 +450,10 @@ class OpenVLAEngine:
         import torch
 
         ensure_custom_code(bundle_dir / "base")
-        manifest = read_sections_manifest(bundle_dir)
+        manifest = resolve_bundle_manifest(bundle_dir)
+        if manifest_uses_paired_adapters(manifest, bundle_dir):
+            self._load_paired_section_bundle(version, bundle_dir, manifest)
+            return
         adapters = list(manifest.get("adapters") or [])
         if not adapters:
             raise ValueError(f"No adapters in {bundle_dir}")
@@ -311,8 +497,11 @@ class OpenVLAEngine:
         self._processor = processor
         self._model = peft
         self._section_heads = section_heads
+        self._paired_sections = {}
+        self._paired_bundle = False
         self._section_bundle = True
         self._bundle_sections = list_section_ids(manifest)
+        self._bundle_active_on_load = initial_active_section(manifest)
         if not self._bundle_sections:
             raise ValueError(f"No section ids in {bundle_dir}")
         self._loaded_version = version
@@ -403,6 +592,8 @@ class OpenVLAEngine:
                 self._section_bundle = False
                 self._bundle_sections = []
                 self._section_heads = {}
+                self._paired_sections = {}
+                self._paired_bundle = False
                 self._active_section = None
                 self._loaded_version = version
                 self.last_error = None
@@ -432,9 +623,11 @@ class OpenVLAEngine:
     ) -> OpenVLAInference:
         if self._mock:
             use_section = self._fallback_section(section or self._default_section)
+            layout = load_action_layout()
             return OpenVLAInference(
-                joint_values=[0.0] * load_action_layout().openvla_dim,
-                phase_text=None,
+                joint_values=[0.0] * layout.vector_dim,
+                phase_text="1",
+                phase_values=[0.1],
                 section=use_section,
             )
         self.load(version)
@@ -481,17 +674,10 @@ class OpenVLAEngine:
                 moved[key] = value.to(self.device)
 
         with torch.inference_mode():
+            if self._paired_bundle:
+                return self._predict_paired_heads(moved)
             if self._head is not None:
-                outputs = self._model(
-                    input_ids=moved.get("input_ids"),
-                    attention_mask=moved.get("attention_mask"),
-                    pixel_values=moved.get("pixel_values"),
-                    output_hidden_states=True,
-                    return_dict=True,
-                )
-                hidden = outputs.hidden_states[-1]
-                pooled = pool_last_token(hidden, moved.get("attention_mask"))
-                action = self._head(pooled)[0].float().cpu().tolist()
+                action = self._head(self._pool_forward(moved))[0].float().cpu().tolist()
                 values = [float(v) for v in action]
                 layout = load_action_layout()
                 phase = (
@@ -499,9 +685,15 @@ class OpenVLAEngine:
                     if len(values) == layout.openvla_dim
                     else None
                 )
+                phase_values = (
+                    [float(values[-1])]
+                    if phase is not None and len(values) == layout.openvla_dim
+                    else None
+                )
                 return OpenVLAInference(
                     joint_values=values,
                     phase_text=phase,
+                    phase_values=phase_values,
                     section=self._active_section if self._section_bundle else None,
                 )
 

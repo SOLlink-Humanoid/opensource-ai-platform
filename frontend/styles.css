@@ -566,6 +566,38 @@ body {
   margin-top: 0.1rem;
 }
 
+.openvla-raw-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0;
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 640px) {
+  .openvla-raw-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+.openvla-raw-col + .openvla-raw-col {
+  border-left: 1px solid var(--border);
+}
+
+@media (max-width: 640px) {
+  .openvla-raw-col + .openvla-raw-col {
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+}
+
+.openvla-raw-col-title {
+  padding: 0.35rem 0.55rem;
+  font-size: 0.72rem;
+  color: #aab2c0;
+  background: #151820;
+  border-bottom: 1px solid var(--border);
+}
+
 .openvla-raw-pre {
   margin: 0;
   max-height: 14rem;

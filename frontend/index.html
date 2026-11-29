@@ -283,7 +283,22 @@
                     <div class="openvla-results">
                       <details class="openvla-raw-details">
                         <summary class="openvla-raw-summary panel-group-title">Raw Data</summary>
-                        <pre id="openvla-action" class="mono openvla-raw-pre"></pre>
+                        <div class="openvla-raw-split">
+                          <div class="openvla-raw-col">
+                            <div class="openvla-raw-col-title">Joints (16)</div>
+                            <pre
+                              id="openvla-action-joints"
+                              class="mono openvla-raw-pre"
+                            ></pre>
+                          </div>
+                          <div class="openvla-raw-col">
+                            <div class="openvla-raw-col-title">Phase (1)</div>
+                            <pre
+                              id="openvla-action-phase"
+                              class="mono openvla-raw-pre"
+                            ></pre>
+                          </div>
+                        </div>
                       </details>
                       <dl class="openvla-result-metrics">
                         <div class="openvla-metric-row">
@@ -892,15 +907,6 @@
                 >
                   <div class="planner-settings-stack">
                     <div class="planner-card planner-task-settings-card">
-                      <p class="panel-group-title planner-label">
-                        추론 조건 → LeRobot Policy
-                      </p>
-                      <hr class="planner-card-divider" />
-                      <p class="planner-meta planner-task-settings-hint">
-                        OpenVLA Phase 프로필·다음 Phase와 YOLO 탐지 클래스·개수가 맞을 때
-                        실행할 Policy를 <code>models/LeRobot</code> 체크포인트 중에서
-                        선택합니다. 위에서 아래 순으로 조건을 검사합니다.
-                      </p>
                       <ul
                         id="planner-task-rules-list"
                         class="planner-task-rules-list"

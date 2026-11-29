@@ -14,6 +14,8 @@ from web.openvla.action_parser import (
     resolve_predicted_phase,
     sanitize_g2_phase_text,
 )
+from shared.action_layout import load_action_layout
+
 from web.openvla.openvla_engine import OpenVLAEngine
 from web.openvla.openvla_image import bgr_to_openvla_pil
 from web.planner.pose_catalog import PoseCatalog
@@ -70,7 +72,13 @@ def run_openvla_on_snapshot(
     display_phase = sanitize_g2_phase_text(phase_label) or sanitize_g2_phase_text(
         inference.phase_text
     )
-    predicted_action: list[float | str] = list(inference.joint_values)
+    layout = load_action_layout()
+    joints_raw = [float(v) for v in inference.joint_values]
+    phase_raw = [float(v) for v in (inference.phase_values or [])]
+    if not phase_raw and len(joints_raw) == layout.openvla_dim:
+        phase_raw = [joints_raw[-1]]
+        joints_raw = joints_raw[: layout.vector_dim]
+    predicted_action: list[float | str] = joints_raw
     target_map = apply_hand_key_poses(target_map, predicted_action, hand_table)
     pred_dict: dict[str, Any] | None = None
     target_dict: dict[str, Any] | None = None
@@ -120,4 +128,6 @@ def run_openvla_on_snapshot(
             predicted_action,
             action_arm=action_arm,
         ),
+        predicted_joints=joints_raw,
+        predicted_phase_action=phase_raw,
     )
