@@ -89,10 +89,14 @@ class TaskPolicyRulesStore:
         active = str(raw.get("active_phase_profile") or "").strip()
         if not active or active not in by_profile:
             active = next(iter(by_profile))
-        return {
+        document: dict[str, Any] = {
             "active_phase_profile": active,
             "by_phase_profile": by_profile,
         }
+        flow = raw.get("flow")
+        if isinstance(flow, dict):
+            document["flow"] = dict(flow)
+        return document
 
     def _migrate_legacy_list(self, rules: list[Any]) -> dict[str, Any]:
         triggers = [row for row in rules if isinstance(row, dict)]

@@ -165,17 +165,30 @@ class TaskPhaseProfileTriggers(BaseModel):
     triggers: list[TaskPolicyRule] = Field(default_factory=list)
 
 
+class TaskFlowSettings(BaseModel):
+    """When OpenVLA detects again during a Task (frontend: planner_task_flow.js)."""
+
+    still_speed_rad_s: float = Field(0.012, ge=0.001, le=0.5)
+    still_hold_sec: float = Field(1.0, ge=0.2, le=30.0)
+    policy_min_run_sec: float = Field(3.0, ge=0.0, le=120.0)
+    # Per-arm sum of |target - current| at which OpenVLA detects once more.
+    converge_error_rad: float = Field(1.0, ge=0.01, le=20.0)
+
+
 class TaskPolicyRulesResponse(BaseModel):
     file: str
     active_phase_profile: str = ""
     by_phase_profile: dict[str, TaskPhaseProfileTriggers] = Field(default_factory=dict)
     rules: list[TaskPolicyRule] = Field(default_factory=list)
+    flow: TaskFlowSettings = Field(default_factory=TaskFlowSettings)
 
 
 class SaveTaskPolicyRulesRequest(BaseModel):
     active_phase_profile: str = ""
     by_phase_profile: dict[str, TaskPhaseProfileTriggers] | None = None
     rules: list[TaskPolicyRule] | None = None
+    # None keeps the stored settings (older clients do not send it).
+    flow: TaskFlowSettings | None = None
 
 
 class ContinuousTaskStep(BaseModel):

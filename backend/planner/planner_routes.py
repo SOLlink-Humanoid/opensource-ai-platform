@@ -28,6 +28,7 @@ from web.planner.schemas import (
     ContinuousTaskProfile,
     StopMotionRequest,
     StopMotionResponse,
+    TaskFlowSettings,
     TaskPhaseProfileTriggers,
     TaskPolicyRule,
     TaskPolicyRulesResponse,
@@ -473,6 +474,7 @@ def register_planner_routes(
             active_phase_profile=active,
             by_phase_profile=by_phase_profile,
             rules=rules,
+            flow=TaskFlowSettings.model_validate(doc.get("flow") or {}),
         )
 
     @app.get("/api/planner/task-policy-rules", response_model=TaskPolicyRulesResponse)
@@ -496,6 +498,11 @@ def register_planner_routes(
                 payload = {
                     "active_phase_profile": (request.active_phase_profile or "").strip(),
                     "by_phase_profile": by_out,
+                    "flow": (
+                        request.flow.model_dump()
+                        if request.flow is not None
+                        else task_rules_store.read().get("flow")
+                    ),
                 }
                 task_rules_store.replace(payload)
             elif request.rules is not None:
