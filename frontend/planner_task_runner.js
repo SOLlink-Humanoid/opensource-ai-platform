@@ -3,7 +3,8 @@
  * 동작을 차례대로 실행 → 다시 탐지. Stop까지 반복한다.
  * 다시 탐지하는 시점은 LeRobot 움직임이 거의 멎었을 때, 그리고 Policy 실행 중 양팔이
  * 목표 자세에 수렴했을 때다. 목표 자세는 OpenVLA가 출력한 다음 Phase에 설정한 자세이며
- * (OpenVLA가 추론한 관절값은 쓰지 않는다), 목표 Phase마다 한 번만 수렴으로 탐지한다.
+ * (OpenVLA가 추론한 관절값은 쓰지 않는다), 양팔이 수렴 범위 안에 있는 동안에는 OpenVLA가
+ * 다른 Phase를 출력할 때까지 REDETECT_GAP_MS 간격으로 계속 탐지한다.
  */
 
 import { formatOpenvlaResultPhaseText } from "./openvla_phase_display.js";
@@ -37,7 +38,7 @@ const POLICY_START_GRACE_MS = 3_000;
 const POLICY_PUBLISH_WAIT_MS = 180_000;
 const JOINT_READ_FAIL_LIMIT = 20;
 const MIN_SPEED_SAMPLE_MS = 50;
-/** Phase 카드의 동작을 실행하지 않은 탐지 뒤, 다음 탐지까지 두는 최소 간격. */
+/** 탐지가 끝난 뒤 다음 탐지까지 두는 최소 간격 (새 Policy를 시작한 경우는 최소 실행 시간을 따른다). */
 const REDETECT_GAP_MS = 2_000;
 /** Policy 시작 자세에서 이만큼 움직여야 "관절값이 변하고 있다"고 본다 (rad). */
 const TARGET_MOVE_MIN_RAD = 0.02;
@@ -53,7 +54,7 @@ let taskRun = idleTaskRun();
  *   { key: Phase id, label, joints | null }. 수렴 감시의 목표다.
  * policyId: 이 Task가 실행해 둔 LeRobot Policy ("" = 없음).
  * targetWatch: 실행 중인 Policy의 목표 자세 수렴 감시 (없으면 null).
- * watchedGoalKey: 수렴 감시를 마지막으로 건 목표 Phase. 같은 목표에는 다시 걸지 않는다.
+ * watchedGoalKey: 수렴 감시를 마지막으로 건 목표 Phase. 목표가 바뀔 때만 새로 건다.
  * poseJoints: Phase id → 그 Phase에 설정한 자세의 관절값 (읽지 못했으면 null).
  */
 function idleTaskRun() {
@@ -248,7 +249,7 @@ async function setGoalPhase(row) {
 
 /**
  * 실행 중인 Policy에 목표 자세 수렴 감시를 건다. 목표는 지금의 목표 Phase에 설정한 자세다.
- * 한 목표 Phase에는 한 번만 건다 (수렴으로 탐지한 뒤 같은 목표로 되풀이하지 않는다).
+ * 감시는 목표 Phase가 바뀌거나 Policy가 멈출 때까지 유지된다.
  */
 function armTargetWatch(startPositions) {
   const goal = taskRun.goal;
@@ -265,11 +266,12 @@ function armTargetWatch(startPositions) {
     target: goal.joints,
     start: startPositions,
     moved: false,
+    hits: 0,
   };
   const limit = getPlannerTaskFlowSettings().converge_error_rad;
   appendPlannerTaskLog(
     `목표 자세: ${goal.label} (지금 ${formatArmTargetErrors(errors)}) — ` +
-      `양팔 모두 ${limit} rad 이하가 되면 한 번 다시 탐지합니다`
+      `양팔 모두 ${limit} rad 이하인 동안 Phase가 바뀔 때까지 다시 탐지합니다`
   );
 }
 
@@ -328,11 +330,12 @@ async function readJointPositions() {
  * 다음 탐지 시점까지 기다린다. 둘 중 먼저 오는 쪽으로 돌아온다.
  *  - 정지: 가장 빠른 관절의 속도가 기준보다 느린 상태가 유지 시간만큼 이어진다.
  *  - 수렴 (watchTarget 일 때만): 실행 중인 Policy가 관절을 움직였고, 양팔 각각의 목표 자세
- *    (목표 Phase에 설정한 자세) 오차가 수렴 범위 이하가 된다. 목표 Phase마다 한 번만 일어난다.
+ *    (목표 Phase에 설정한 자세) 오차가 수렴 범위 이하다. 범위 안에 있는 동안은 부를 때마다
+ *    다시 일어나므로, 부르는 쪽이 minGapMs 로 탐지 간격을 둔다.
  * gate 가 방금 시작한 Policy이면 명령이 나오기 시작하고 최소 실행 시간이 지난 뒤에만,
  * 아니면 minGapMs 가 지난 뒤에만 돌아온다.
  * @returns {Promise<{ reason: "still", speed: number } |
- *   { reason: "converged", errors: object, label: string }>}
+ *   { reason: "converged", errors: object, label: string, first: boolean }>}
  */
 async function waitForRedetect(signal, { gate = null, minGapMs = 0, watchTarget = false } = {}) {
   const flow = getPlannerTaskFlowSettings();
@@ -362,8 +365,8 @@ async function waitForRedetect(signal, { gate = null, minGapMs = 0, watchTarget 
         watch.moved ||= maxJointDelta(watch.start, positions) >= TARGET_MOVE_MIN_RAD;
         const errors = armTargetErrors(watch.target, positions);
         if (watch.moved && now >= notBefore && errors && errors.worst <= flow.converge_error_rad) {
-          taskRun.targetWatch = null;
-          return { reason: "converged", errors, label: watch.label };
+          watch.hits += 1;
+          return { reason: "converged", errors, label: watch.label, first: watch.hits === 1 };
         }
       }
       if (prev && now - prevAt >= MIN_SPEED_SAMPLE_MS) {
@@ -518,7 +521,7 @@ async function runFlow(signal) {
       appendPlannerTaskLog(`OpenVLA 다음 Phase: ${text} (현재 ${phaseLabel || "Phase 없음"} 유지)`);
     } else {
       if (repeats === 0) {
-        appendPlannerTaskLog("Phase 변화 없음 — 움직임이 멎을 때마다 계속 탐지합니다");
+        appendPlannerTaskLog("Phase 변화 없음 — 움직임이 멎거나 목표 자세 수렴 범위 안에 있는 동안 계속 탐지합니다");
       }
       repeats += 1;
     }
@@ -526,14 +529,16 @@ async function runFlow(signal) {
     await followGoalChange();
     const wake = await waitForRedetect(signal, {
       gate,
-      minGapMs: gate ? 0 : REDETECT_GAP_MS,
+      minGapMs: REDETECT_GAP_MS,
       watchTarget: true,
     });
     if (wake.reason === "converged") {
+      const errors = formatArmTargetErrors(wake.errors);
       appendPlannerTaskLog(
-        `${wake.label} 자세에 수렴 (${formatArmTargetErrors(wake.errors)}) — ` +
-          "OpenVLA가 다시 탐지합니다",
-        { level: "ok" }
+        wake.first
+          ? `${wake.label} 자세에 수렴 (${errors}) — OpenVLA가 다시 탐지합니다`
+          : `${wake.label} 자세 수렴 범위 안 (${errors}) — 다시 탐지합니다`,
+        { level: wake.first ? "ok" : "info" }
       );
     }
   }
@@ -560,10 +565,11 @@ export async function runPlannerTaskFlow() {
       failure = err instanceof TaskFailure ? err.message : `Task 오류: ${err?.message || err}`;
     }
   } finally {
+    setPlannerRunningAction("");
     clearRuntimePhaseProfileForTask();
     try {
-      await deps.lerobotPolicyStop({ silent: true });
       await deps.lerobotPolicyStop({ silent: true, force: true });
+    } catch {
       /* 이미 멈춰 있음 */
     }
     taskRun = idleTaskRun();

@@ -176,11 +176,19 @@ export async function executeTaskRuleActions(rule, { signal, hooks }) {
           appendPlannerTaskLog(`OpenVLA Adapter 변경 실패: Section ${section}`, { level: "err" });
           return { ok: false, gate: null };
         }
-        if (hooks.inferOpenvla) {
-          if (!(await hooks.inferOpenvla())) {
-            appendPlannerTaskLog(`OpenVLA Adapter 변경 후 탐지 실패: Section ${section}`, {
-              level: "err",
-            });
+        if (hooks.inferOpenvla && !(await hooks.inferOpenvla())) {
+          appendPlannerTaskLog(`OpenVLA Adapter 변경 후 탐지 실패: Section ${section}`, {
+            level: "err",
+          });
+          return { ok: false, gate: null };
+        }
+      } else if (kind === "lerobot_policy") {
+        const policyId = String(step.policy_id || "").trim();
+        appendPlannerTaskStage(head, `LeRobot Policy ${policyId}`);
+        gate = await hooks.startPolicy(policyId, step);
+        if (!gate) return { ok: false, gate: null };
+        if (i < steps.length - 1) {
+          await hooks.finishPolicy(gate);
           gate = null;
         }
       }
