@@ -21,7 +21,7 @@ paths:
 
 openvla:
   enabled: true
-  instruction: pick up the box
+  instruction: "Pick an empty box, place it on the front table, pack parcels into the box, and move the box to the left conveyor."
   interval_sec: 2.5
   section: "1-big"
   # version: v7
