@@ -2,6 +2,12 @@
 
 import { appendPlannerTaskLog, appendPlannerTaskStage } from "./planner_task_log.js";
 
+/** 허리 관절이 목표에서 이 안에 들어와야 도달로 본다 (rad, 관절별). */
+const WAIST_ARRIVE_TOL_RAD = 0.02;
+/** 이동 요청이 끝난 뒤 도달을 확인하는 시간. */
+const WAIST_ARRIVE_CHECK_MS = 3000;
+const WAIST_ARRIVE_POLL_MS = 250;
+
 function waistMode(step) {
   return String(step?.waist_mode || "")
     .trim()
@@ -38,7 +44,41 @@ async function fetchWaistJoints(step, rule) {
   return joints;
 }
 
-export async function applyTaskWaistStep(step, rule, { apiPost, signal }) {
+/** 목표 허리 관절과 지금 값의 가장 큰 차이 (rad). 비교할 관절을 읽지 못하면 null. */
+function waistMaxError(target, positions) {
+  let max = null;
+  for (const [name, goal] of Object.entries(target)) {
+    const now = positions?.[name];
+    if (goal == null || now == null) return null;
+    const diff = Math.abs(Number(goal) - Number(now));
+    if (!Number.isFinite(diff)) return null;
+    max = max == null ? diff : Math.max(max, diff);
+  }
+  return max;
+}
+
+/**
+ * 이동 요청은 시간 초과·관절 읽기 실패로 끝나도 성공으로 돌아올 수 있다. 그래서 허리가
+ * 실제로 목표에 와 있는지 관절값으로 확인한다.
+ * @returns {Promise<{ arrived: boolean, error: number | null }>}
+ */
+async function confirmWaistArrived(target, readJoints, signal) {
+  const deadline = Date.now() + WAIST_ARRIVE_CHECK_MS;
+  let error = null;
+  for (;;) {
+    if (signal?.aborted) throw new DOMException("aborted", "AbortError");
+    error = waistMaxError(target, await readJoints());
+    if (error != null && error <= WAIST_ARRIVE_TOL_RAD) return { arrived: true, error };
+    if (Date.now() >= deadline) return { arrived: false, error };
+    await new Promise((resolve) => setTimeout(resolve, WAIST_ARRIVE_POLL_MS));
+  }
+}
+
+/**
+ * @param {{ apiPost: Function, signal?: AbortSignal, readJoints?: () => Promise<object | null> }} opts
+ *   readJoints 를 주면 허리가 목표에 실제로 도달했을 때만 { ok: true } 를 돌려준다.
+ */
+export async function applyTaskWaistStep(step, rule, { apiPost, signal, readJoints }) {
   const mode = waistMode(step);
   if (!mode || mode === "none" || mode === "skip") {
     return { skipped: true };
@@ -54,6 +94,7 @@ export async function applyTaskWaistStep(step, rule, { apiPost, signal }) {
     throw new DOMException("aborted", "AbortError");
   }
   let res;
+  let target = null;
   if (mode === "partial") {
     const partial_file = String(step.waist_partial_file || "").trim();
     const pose_name = String(step.waist_pose_name || "").trim();
@@ -62,6 +103,7 @@ export async function applyTaskWaistStep(step, rule, { apiPost, signal }) {
       return { ok: false };
     }
     const preview = await fetchWaistJoints(step, rule);
+    target = preview;
     const yaw = Number(preview?.idx05_body_joint5);
     appendPlannerTaskLog(
       Number.isFinite(yaw)
@@ -84,13 +126,35 @@ export async function applyTaskWaistStep(step, rule, { apiPost, signal }) {
     if (Number.isFinite(yaw)) {
       appendPlannerTaskLog(`허리 목표 — idx05(yaw)=${yaw.toFixed(3)} rad`, { level: "ok" });
     }
+    target = target_joints;
     res = await apiPost("/api/motion/move", { target_joints, speed });
   }
   if (!res?.ok) {
     appendPlannerTaskLog(res?.message || "허리 이동 실패", { level: "err" });
     return { ok: false };
   }
-  appendPlannerTaskLog("허리 이동 완료", { level: "ok" });
+  if (signal?.aborted) {
+    throw new DOMException("aborted", "AbortError");
+  }
+  if (!readJoints) {
+    appendPlannerTaskLog("허리 이동 완료", { level: "ok" });
+    return { ok: true };
+  }
+  if (!target) {
+    appendPlannerTaskLog("허리 목표 관절값을 알 수 없어 도달을 확인하지 못했습니다", { level: "err" });
+    return { ok: false };
+  }
+  const { arrived, error } = await confirmWaistArrived(target, readJoints, signal);
+  if (!arrived) {
+    appendPlannerTaskLog(
+      error == null
+        ? "허리 관절값을 읽지 못해 목표 도달을 확인하지 못했습니다"
+        : `허리가 목표에 도달하지 못했습니다 (남은 오차 ${error.toFixed(3)} rad)`,
+      { level: "err" }
+    );
+    return { ok: false };
+  }
+  appendPlannerTaskLog(`허리 이동 완료 (목표와의 오차 ${error.toFixed(3)} rad)`, { level: "ok" });
   return { ok: true };
 }
 
