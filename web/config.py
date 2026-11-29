@@ -156,6 +156,11 @@ class Settings:
         versions = self.list_model_versions()
         if not versions:
             return None
+        numbered = [
+            item for item in versions if _OPENVLA_VERSION_RE.match(item["id"].strip())
+        ]
+        if numbered:
+            return numbered[-1]["id"]
         return versions[-1]["id"]
 
     def model_dir(self, version: str) -> Path | None:

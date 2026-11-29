@@ -640,7 +640,9 @@ class OpenVLAEngine:
                 self._activate_section_locked(use_section)
 
         unnorm_key = unnorm_key or self._unnorm_key
-        use_regression = self._head is not None
+        # Paired (joints/phase) bundles keep _head unset but are still regression heads,
+        # so they must use the raw instruction prompt they were trained with.
+        use_regression = self._head is not None or self._paired_bundle
         prompt = build_inference_prompt(
             instruction,
             unnorm_key=unnorm_key,

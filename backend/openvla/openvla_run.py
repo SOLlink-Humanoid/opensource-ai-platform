@@ -75,8 +75,11 @@ def run_openvla_on_snapshot(
     layout = load_action_layout()
     joints_raw = [float(v) for v in inference.joint_values]
     phase_raw = [float(v) for v in (inference.phase_values or [])]
-    if not phase_raw and len(joints_raw) == layout.openvla_dim:
-        phase_raw = [joints_raw[-1]]
+    # Unified (joints + phase) heads also keep the phase tail in joint_values, so
+    # always split it off; paired bundles already return joints only.
+    if len(joints_raw) == layout.openvla_dim:
+        if not phase_raw:
+            phase_raw = [joints_raw[-1]]
         joints_raw = joints_raw[: layout.vector_dim]
     predicted_action: list[float | str] = joints_raw
     target_map = apply_hand_key_poses(target_map, predicted_action, hand_table)
