@@ -1013,6 +1013,10 @@ export function yoloBoxOrientation(xyxy) {
   return "정사각";
 }
 
+export function getYoloActiveTags() {
+  return [...yoloActiveTags];
+}
+
 export function updateYoloActiveTagsFromDetections(detections, serverTags) {
   if (Array.isArray(serverTags)) {
     yoloActiveTags = serverTags;

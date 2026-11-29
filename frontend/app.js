@@ -33,6 +33,7 @@ import {
   initYoloTagConditions,
   setYoloTagClassOptions,
   updateYoloActiveTagsFromDetections,
+  getYoloActiveTags,
   yoloBoxOrientation,
 } from "./yolo_tag_conditions.js";
 
@@ -564,84 +565,148 @@ function normalizeOpenvlaPhaseNumber(raw, fallback) {
   return Number.isFinite(fb) ? Math.round(fb * 10) / 10 : 1;
 }
 
-function cloneOpenvlaPhaseRows(rows) {
-  return (rows || []).map((row, index) => ({
+function isOpenvlaNestedPhaseList(rows) {
+  return Boolean(rows?.length && rows[0] && Array.isArray(rows[0].waypoints));
+}
+
+function isOpenvlaMainPhaseRow(row) {
+  if (!row || typeof row !== "object") return false;
+  if (row.after_phase != null && row.after_phase !== "") return false;
+  const n = Number(row.number);
+  if (!Number.isFinite(n)) return true;
+  return Math.abs(n - Math.round(n)) < 0.001;
+}
+
+function openvlaNestedPhasesFromFlat(rows) {
+  const flat = (rows || []).map((row) => ({
     id: row.id,
-    number: normalizeOpenvlaPhaseNumber(row.number, index + 1),
+    number: row.number != null ? normalizeOpenvlaPhaseNumber(row.number, 1) : null,
+    after_phase:
+      row.after_phase != null && row.after_phase !== ""
+        ? Math.round(Number(row.after_phase))
+        : null,
     description: row.description || "",
     pose_name: row.pose_name || "",
     pose_file: row.pose_file || "",
   }));
-}
-
-function nextOpenvlaPhaseNumber(phases) {
-  if (!phases.length) return 1;
-  let maxInt = 0;
-  for (const row of phases) {
-    const n = Number(row.number);
-    if (Number.isFinite(n)) {
-      maxInt = Math.max(maxInt, Math.floor(n));
+  const mains = [];
+  for (const row of flat) {
+    if (isOpenvlaMainPhaseRow(row)) {
+      mains.push({
+        id: row.id,
+        number: row.number,
+        description: row.description,
+        pose_name: row.pose_name,
+        pose_file: row.pose_file,
+        waypoints: [],
+      });
+      continue;
     }
+    let parentNum =
+      row.after_phase != null ? Math.round(Number(row.after_phase)) : null;
+    if (parentNum == null) {
+      const n = Number(row.number);
+      if (Number.isFinite(n)) parentNum = Math.floor(n);
+    }
+    let parent = null;
+    if (parentNum != null) {
+      parent = mains.find((item) => Math.round(Number(item.number)) === parentNum);
+    }
+    if (!parent && mains.length) parent = mains[mains.length - 1];
+    if (!parent) continue;
+    parent.waypoints.push({
+      id: row.id,
+      pose_name: row.pose_name || "",
+      pose_file: row.pose_file || "",
+    });
   }
-  return maxInt + 1;
+  reassignOpenvlaPhaseNumbersInOrder(mains);
+  return mains;
 }
 
-function openvlaPhaseNumbersEqual(a, b) {
-  return Math.abs(Number(a) - Number(b)) < 0.051;
+function flattenOpenvlaPhaseRows(rows) {
+  if (!rows?.length) return [];
+  const nested = isOpenvlaNestedPhaseList(rows)
+    ? rows
+    : openvlaNestedPhasesFromFlat(rows);
+  const flat = [];
+  for (const main of nested) {
+    const mainNum = Math.round(Number(main.number)) || flat.length + 1;
+    flat.push({
+      id: main.id,
+      number: mainNum,
+      description: main.description || "",
+      pose_name: main.pose_name || "",
+      pose_file: main.pose_file || "",
+    });
+    const waypoints = main.waypoints || [];
+    waypoints.forEach((wp, index) => {
+      const num = Math.round((mainNum + (index + 1) * 0.1) * 10) / 10;
+      flat.push({
+        id: wp.id,
+        number: num,
+        after_phase: mainNum,
+        description: "",
+        pose_name: wp.pose_name || "",
+        pose_file: wp.pose_file || "",
+      });
+    });
+  }
+  return flat;
 }
 
-function findDuplicateOpenvlaPhaseNumber(phaseId, number) {
-  return openvlaPhases.some(
-    (row) => row.id !== phaseId && openvlaPhaseNumbersEqual(row.number, number)
-  );
+function cloneOpenvlaWaypointRows(waypoints) {
+  return (waypoints || []).map((wp) => ({
+    id: wp.id,
+    pose_name: wp.pose_name || "",
+    pose_file: wp.pose_file || "",
+  }));
 }
 
-function sortOpenvlaPhasesByNumber() {
-  openvlaPhases.sort((a, b) => {
+function cloneOpenvlaPhaseRows(rows) {
+  const nested = isOpenvlaNestedPhaseList(rows)
+    ? (rows || []).map((main, index) => ({
+        id: main.id,
+        number: normalizeOpenvlaPhaseNumber(main.number, index + 1),
+        description: main.description || "",
+        pose_name: main.pose_name || "",
+        pose_file: main.pose_file || "",
+        waypoints: cloneOpenvlaWaypointRows(main.waypoints),
+      }))
+    : openvlaNestedPhasesFromFlat(rows);
+  reassignOpenvlaPhaseNumbersInOrder(nested);
+  return nested;
+}
+
+function reassignOpenvlaPhaseNumbersInOrder(rows) {
+  if (!rows?.length) return;
+  rows.sort((a, b) => {
     const diff = Number(a.number) - Number(b.number);
     if (diff !== 0) return diff;
     return String(a.id).localeCompare(String(b.id));
   });
+  rows.forEach((row, index) => {
+    row.number = index + 1;
+    if (!Array.isArray(row.waypoints)) row.waypoints = [];
+  });
 }
 
-function applyOpenvlaPhaseNumberChange(phaseId, nextNum, input = null) {
-  const row = openvlaPhases.find((item) => item.id === phaseId);
-  if (!row) return false;
-  const normalized = normalizeOpenvlaPhaseNumber(nextNum, row.number ?? 1);
-  if (findDuplicateOpenvlaPhaseNumber(phaseId, normalized)) {
-    setOpenvlaPhaseSaveStatus(
-      `Phase 번호 ${normalized} 은(는) 이미 사용 중입니다. 다른 값을 입력하세요.`,
-      true
-    );
-    if (input instanceof HTMLInputElement) {
-      input.value = String(normalizeOpenvlaPhaseNumber(row.number, 1));
+function findOpenvlaBoardRow(phaseId) {
+  if (!phaseId) return null;
+  for (const main of openvlaPhases) {
+    if (main.id === phaseId) {
+      return { kind: "main", main, row: main };
     }
-    return false;
-  }
-  if (openvlaPhaseNumbersEqual(normalized, row.number)) {
-    if (input instanceof HTMLInputElement) {
-      input.value = String(normalized);
+    const wp = (main.waypoints || []).find((item) => item.id === phaseId);
+    if (wp) {
+      return { kind: "waypoint", main, row: wp };
     }
-    return true;
   }
-  row.number = normalized;
-  sortOpenvlaPhasesByNumber();
-  setOpenvlaPhaseSaveStatus("", false);
-  renderOpenvlaPhaseBoard();
-  queueSaveOpenvlaPhases();
-  return true;
+  return null;
 }
 
-function commitOpenvlaPhaseNumInput(input) {
-  if (!(input instanceof HTMLInputElement)) return false;
-  const phaseId = input.dataset.phaseId;
-  const row = openvlaPhases.find((item) => item.id === phaseId);
-  if (!row) return false;
-  return applyOpenvlaPhaseNumberChange(
-    phaseId,
-    normalizeOpenvlaPhaseNumber(input.value, row.number ?? 1),
-    input
-  );
+function sortOpenvlaPhasesByNumber() {
+  reassignOpenvlaPhaseNumbersInOrder(openvlaPhases);
 }
 
 function emptyOpenvlaProfileBucket() {
@@ -702,27 +767,28 @@ function loadOpenvlaInferenceAutoTagPref() {
   openvlaInferenceAutoTag = saved === "1" || saved === "true";
 }
 
-function yoloDetectionClassLabels() {
-  const detections = lastLiveBody?.yolo?.detections || [];
-  const labels = new Set();
-  for (const det of detections) {
-    const label = String(det?.label || "").trim().toLowerCase();
-    if (label) {
-      labels.add(label);
-    }
+function yoloActiveTagNamesForProfilePick() {
+  const live = lastLiveBody?.yolo?.active_tags;
+  if (Array.isArray(live) && live.length) {
+    return live;
   }
-  return [...labels];
+  return getYoloActiveTags();
 }
 
-function scoreOpenvlaProfileTagsAgainstYoloClasses(profileName, classLabels) {
+function scoreOpenvlaProfileTagsAgainstActiveTags(profileName, activeTags) {
   const bucket = resolveOpenvlaProfileBucket(openvlaPhaseProfiles[profileName]);
-  if (!classLabels.length) return 0;
+  if (!activeTags.length) return 0;
+  const activeSet = new Set(
+    activeTags
+      .map((tag) => String(tag || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (!activeSet.size) return 0;
   let score = 0;
   for (const tag of bucket.tags) {
     const needle = String(tag || "").trim().toLowerCase();
     if (!needle) continue;
-    const matched = classLabels.some((className) => className.includes(needle));
-    if (matched) {
+    if (activeSet.has(needle)) {
       score += 1;
     }
   }
@@ -730,13 +796,13 @@ function scoreOpenvlaProfileTagsAgainstYoloClasses(profileName, classLabels) {
 }
 
 function pickOpenvlaInferenceProfileFromYolo() {
-  const classLabels = yoloDetectionClassLabels();
-  if (!classLabels.length) return null;
+  const activeTags = yoloActiveTagNamesForProfilePick();
+  if (!activeTags.length) return null;
   const names = Object.keys(openvlaPhaseProfiles);
   if (!names.length) return null;
   const scored = names.map((name) => ({
     name,
-    score: scoreOpenvlaProfileTagsAgainstYoloClasses(name, classLabels),
+    score: scoreOpenvlaProfileTagsAgainstActiveTags(name, activeTags),
   }));
   const bestScore = Math.max(0, ...scored.map((row) => row.score));
   if (bestScore === 0) return null;
@@ -811,7 +877,9 @@ function ensureOpenvlaInferenceProfile() {
 function getOpenvlaInferencePhaseRows() {
   ensureOpenvlaInferenceProfile();
   const name = openvlaInferenceProfile || openvlaActivePhaseProfile;
-  return resolveOpenvlaProfileBucket(openvlaPhaseProfiles[name]).phases;
+  return flattenOpenvlaPhaseRows(
+    resolveOpenvlaProfileBucket(openvlaPhaseProfiles[name]).phases
+  );
 }
 
 function getOpenvlaInferenceProfileName() {
@@ -1055,13 +1123,18 @@ function buildOpenvlaPhaseSaveBody() {
   for (const [name, bucket] of Object.entries(openvlaPhaseProfiles)) {
     const profile = resolveOpenvlaProfileBucket(bucket);
     profiles[name] = {
-      phases: profile.phases.map((row) => {
+      phases: flattenOpenvlaPhaseRows(profile.phases).map((row) => {
         const phase = {
           id: row.id,
-          number: normalizeOpenvlaPhaseNumber(row.number, 1),
-          description: row.description,
-          pose_name: row.pose_name,
+          description: row.description || "",
+          pose_name: row.pose_name || "",
         };
+        if (row.number != null) {
+          phase.number = normalizeOpenvlaPhaseNumber(row.number, 1);
+        }
+        if (row.after_phase != null) {
+          phase.after_phase = Math.round(Number(row.after_phase));
+        }
         if (row.pose_file) phase.pose_file = row.pose_file;
         return phase;
       }),
@@ -1323,9 +1396,85 @@ function bindOpenvlaPhaseTags() {
   }
 }
 
+function openvlaPhaseNumLabel(mainIndex, waypointIndex = null) {
+  const mainNum = mainIndex + 1;
+  if (waypointIndex == null) return String(mainNum);
+  return `${mainNum}-${waypointIndex + 1}`;
+}
+
+function appendOpenvlaPhasePoseRow(
+  fields,
+  row,
+  phaseId,
+  { removeAriaLabel, waypoint = false, parentPhaseId = "" }
+) {
+  const poseRow = document.createElement("div");
+  poseRow.className = "openvla-phase-pose-row";
+  const namedFiles = openvlaNamedPoseFiles();
+  const poseFile = namedFiles.length ? resolveOpenvlaPoseFile(row) : "";
+  if (poseFile && !row.pose_file) row.pose_file = poseFile;
+  const poseOptions = namedFiles.length
+    ? openvlaPosesInFile(poseFile)
+    : openvlaPoseFiles.flatMap((group) => group.poses);
+
+  const picks = document.createElement("div");
+  picks.className = "openvla-phase-pose-picks";
+
+  if (namedFiles.length) {
+    const fileSelect = document.createElement("select");
+    fileSelect.className = "openvla-phase-pose openvla-phase-pose-file";
+    fileSelect.dataset.phaseId = phaseId;
+    fileSelect.setAttribute("aria-label", "pose 파일");
+    fillPoseSelect(
+      fileSelect,
+      namedFiles.map((group) => ({
+        value: group.file,
+        label: poseFileLabel(group.file),
+      })),
+      poseFile,
+      "파일 선택…"
+    );
+    picks.appendChild(fileSelect);
+  }
+
+  const poseSelect = document.createElement("select");
+  poseSelect.className = "openvla-phase-pose";
+  poseSelect.dataset.phaseId = phaseId;
+  poseSelect.dataset.poseFile = poseFile;
+  poseSelect.setAttribute("aria-label", "pose");
+  poseSelect.disabled = namedFiles.length > 0 && !poseFile;
+  fillPoseSelect(
+    poseSelect,
+    poseOptions.map((pose) => ({
+      value: pose.name,
+      label: pose.name,
+    })),
+    row.pose_name,
+    "pose 선택…"
+  );
+
+  const removeBtn = document.createElement("button");
+  removeBtn.type = "button";
+  removeBtn.className = "openvla-phase-remove";
+  removeBtn.dataset.phaseId = phaseId;
+  if (waypoint) {
+    removeBtn.dataset.waypoint = "1";
+    removeBtn.dataset.parentPhaseId = parentPhaseId;
+  }
+  removeBtn.title = "삭제";
+  removeBtn.setAttribute("aria-label", removeAriaLabel);
+  removeBtn.textContent = "×";
+
+  picks.appendChild(poseSelect);
+  poseRow.appendChild(picks);
+  poseRow.appendChild(removeBtn);
+  fields.appendChild(poseRow);
+}
+
 function renderOpenvlaPhaseBoard() {
   const board = document.getElementById("openvla-phase-board");
   if (!board) return;
+  reassignOpenvlaPhaseNumbersInOrder(openvlaPhases);
   board.innerHTML = "";
   if (!openvlaPhases.length) {
     const empty = document.createElement("p");
@@ -1335,39 +1484,24 @@ function renderOpenvlaPhaseBoard() {
     return;
   }
   openvlaPhases.forEach((row, index) => {
+    if (!Array.isArray(row.waypoints)) row.waypoints = [];
+
+    const block = document.createElement("div");
+    block.className = "openvla-phase-block";
+    block.dataset.phaseId = row.id;
+
     const slot = document.createElement("div");
-    slot.className = "openvla-phase-row";
+    slot.className = "openvla-phase-row openvla-phase-row--integer";
     slot.dataset.phaseId = row.id;
 
     const numWrap = document.createElement("div");
-    numWrap.className = "openvla-phase-num-wrap";
-    const num = document.createElement("input");
-    num.type = "number";
-    num.step = "0.1";
-    num.min = "0";
-    num.inputMode = "decimal";
-    num.className = "openvla-phase-num";
-    num.value = String(normalizeOpenvlaPhaseNumber(row.number, index + 1));
-    num.dataset.phaseId = row.id;
-    num.setAttribute("aria-label", "Phase 번호");
-    const spinCol = document.createElement("div");
-    spinCol.className = "openvla-phase-num-spin";
-    const stepUp = document.createElement("button");
-    stepUp.type = "button";
-    stepUp.className = "openvla-phase-num-step";
-    stepUp.dataset.delta = "0.1";
-    stepUp.dataset.phaseId = row.id;
-    stepUp.setAttribute("aria-label", "Phase 번호 0.1 증가");
-    stepUp.textContent = "▲";
-    const stepDown = document.createElement("button");
-    stepDown.type = "button";
-    stepDown.className = "openvla-phase-num-step";
-    stepDown.dataset.delta = "-0.1";
-    stepDown.dataset.phaseId = row.id;
-    stepDown.setAttribute("aria-label", "Phase 번호 0.1 감소");
-    stepDown.textContent = "▼";
-    spinCol.append(stepUp, stepDown);
-    numWrap.append(num, spinCol);
+    numWrap.className =
+      "openvla-phase-num-wrap openvla-phase-num-wrap--readonly";
+    const num = document.createElement("span");
+    num.className = "openvla-phase-num-display";
+    num.textContent = openvlaPhaseNumLabel(index);
+    num.setAttribute("aria-label", `Phase ${index + 1}`);
+    numWrap.appendChild(num);
 
     const fields = document.createElement("div");
     fields.className = "openvla-phase-fields";
@@ -1380,67 +1514,64 @@ function renderOpenvlaPhaseBoard() {
     desc.dataset.phaseId = row.id;
     desc.spellcheck = false;
 
-    const poseRow = document.createElement("div");
-    poseRow.className = "openvla-phase-pose-row";
-    const namedFiles = openvlaNamedPoseFiles();
-    const poseFile = namedFiles.length ? resolveOpenvlaPoseFile(row) : "";
-    if (poseFile && !row.pose_file) row.pose_file = poseFile;
-    const poseOptions = namedFiles.length
-      ? openvlaPosesInFile(poseFile)
-      : openvlaPoseFiles.flatMap((group) => group.poses);
-
-    const picks = document.createElement("div");
-    picks.className = "openvla-phase-pose-picks";
-
-    if (namedFiles.length) {
-      const fileSelect = document.createElement("select");
-      fileSelect.className = "openvla-phase-pose openvla-phase-pose-file";
-      fileSelect.dataset.phaseId = row.id;
-      fileSelect.setAttribute("aria-label", "pose 파일");
-      fillPoseSelect(
-        fileSelect,
-        namedFiles.map((group) => ({
-          value: group.file,
-          label: poseFileLabel(group.file),
-        })),
-        poseFile,
-        "파일 선택…"
-      );
-      picks.appendChild(fileSelect);
-    }
-
-    const poseSelect = document.createElement("select");
-    poseSelect.className = "openvla-phase-pose";
-    poseSelect.dataset.phaseId = row.id;
-    poseSelect.dataset.poseFile = poseFile;
-    poseSelect.setAttribute("aria-label", "pose");
-    poseSelect.disabled = namedFiles.length > 0 && !poseFile;
-    fillPoseSelect(
-      poseSelect,
-      poseOptions.map((pose) => ({
-        value: pose.name,
-        label: pose.name,
-      })),
-      row.pose_name,
-      "pose 선택…"
-    );
-
-    const removeBtn = document.createElement("button");
-    removeBtn.type = "button";
-    removeBtn.className = "openvla-phase-remove";
-    removeBtn.dataset.phaseId = row.id;
-    removeBtn.title = "삭제";
-    removeBtn.setAttribute("aria-label", "phase 삭제");
-    removeBtn.textContent = "×";
-
-    picks.appendChild(poseSelect);
-    poseRow.appendChild(picks);
-    poseRow.appendChild(removeBtn);
     fields.appendChild(desc);
-    fields.appendChild(poseRow);
+    appendOpenvlaPhasePoseRow(fields, row, row.id, {
+      removeAriaLabel: "phase 삭제",
+    });
     slot.appendChild(numWrap);
     slot.appendChild(fields);
-    board.appendChild(slot);
+    block.appendChild(slot);
+
+    const waypointsWrap = document.createElement("div");
+    waypointsWrap.className = "openvla-phase-waypoints";
+
+    if (row.waypoints.length) {
+      const sep = document.createElement("hr");
+      sep.className = "openvla-phase-waypoint-sep";
+      waypointsWrap.appendChild(sep);
+    }
+
+    row.waypoints.forEach((wp, wpIndex) => {
+      const wpSlot = document.createElement("div");
+      wpSlot.className = "openvla-phase-row openvla-phase-row--waypoint";
+      wpSlot.dataset.phaseId = wp.id;
+      wpSlot.dataset.parentPhaseId = row.id;
+
+      const wpNumWrap = document.createElement("div");
+      wpNumWrap.className =
+        "openvla-phase-num-wrap openvla-phase-num-wrap--readonly openvla-phase-num-wrap--waypoint";
+      const wpNum = document.createElement("span");
+      wpNum.className = "openvla-phase-num-display";
+      wpNum.textContent = openvlaPhaseNumLabel(index, wpIndex);
+      wpNum.setAttribute(
+        "aria-label",
+        `Phase ${index + 1} 중간 자세 ${wpIndex + 1}`
+      );
+      wpNumWrap.appendChild(wpNum);
+
+      const wpFields = document.createElement("div");
+      wpFields.className = "openvla-phase-fields";
+      appendOpenvlaPhasePoseRow(wpFields, wp, wp.id, {
+        removeAriaLabel: "중간 자세 삭제",
+        waypoint: true,
+        parentPhaseId: row.id,
+      });
+
+      wpSlot.appendChild(wpNumWrap);
+      wpSlot.appendChild(wpFields);
+      waypointsWrap.appendChild(wpSlot);
+    });
+
+    const addWaypoint = document.createElement("button");
+    addWaypoint.type = "button";
+    addWaypoint.className = "openvla-phase-waypoint-add";
+    addWaypoint.dataset.parentPhaseId = row.id;
+    addWaypoint.textContent = "+ 중간 자세";
+    addWaypoint.setAttribute("aria-label", `Phase ${index + 1} 중간 자세 추가`);
+    waypointsWrap.appendChild(addWaypoint);
+
+    block.appendChild(waypointsWrap);
+    board.appendChild(block);
   });
 }
 
@@ -1541,41 +1672,10 @@ function bindOpenvlaPhaseBoard() {
   const board = document.getElementById("openvla-phase-board");
   if (!board || board.dataset.bound === "1") return;
   board.dataset.bound = "1";
-  board.addEventListener("focusin", (event) => {
-    const target = event.target;
-    if (target instanceof HTMLInputElement && target.classList.contains("openvla-phase-num")) {
-      const row = openvlaPhases.find((item) => item.id === target.dataset.phaseId);
-      if (row) {
-        target.dataset.phaseNumPrev = String(normalizeOpenvlaPhaseNumber(row.number, 1));
-      }
-    }
+  board.addEventListener("focusin", () => {
     openvlaPhaseEditing = true;
   });
-  board.addEventListener("focusout", (event) => {
-    const target = event.target;
-    const related =
-      event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null;
-    if (target instanceof HTMLInputElement && target.classList.contains("openvla-phase-num")) {
-      if (
-        related &&
-        related.closest(".openvla-phase-num-wrap") === target.closest(".openvla-phase-num-wrap")
-      ) {
-        /* ▲/▼ 클릭 시 blur 만으로는 커밋하지 않음 (change·step 핸들러가 처리) */
-      } else {
-        window.setTimeout(() => {
-          const row = openvlaPhases.find((item) => item.id === target.dataset.phaseId);
-          if (
-            row &&
-            !openvlaPhaseNumbersEqual(
-              normalizeOpenvlaPhaseNumber(target.value, row.number),
-              row.number
-            )
-          ) {
-            commitOpenvlaPhaseNumInput(target);
-          }
-        }, 0);
-      }
-    }
+  board.addEventListener("focusout", () => {
     window.setTimeout(() => {
       if (!board.contains(document.activeElement)) {
         openvlaPhaseEditing = false;
@@ -1586,10 +1686,9 @@ function bindOpenvlaPhaseBoard() {
     const target = event.target;
     if (!(target instanceof HTMLInputElement)) return;
     if (target.classList.contains("openvla-phase-desc")) {
-      const phaseId = target.dataset.phaseId;
-      const row = openvlaPhases.find((item) => item.id === phaseId);
-      if (!row) return;
-      row.description = target.value;
+      const hit = findOpenvlaBoardRow(target.dataset.phaseId);
+      if (!hit || hit.kind !== "main") return;
+      hit.row.description = target.value;
       queueSaveOpenvlaPhases();
       return;
     }
@@ -1597,40 +1696,47 @@ function bindOpenvlaPhaseBoard() {
   board.addEventListener("click", (event) => {
     const target = event.target;
     if (!(target instanceof HTMLButtonElement)) return;
-    if (target.classList.contains("openvla-phase-num-step")) {
+    if (target.classList.contains("openvla-phase-waypoint-add")) {
       event.preventDefault();
-      const wrap = target.closest(".openvla-phase-num-wrap");
-      const input = wrap?.querySelector(".openvla-phase-num");
-      const row = openvlaPhases.find((item) => item.id === target.dataset.phaseId);
-      const delta = Number(target.dataset.delta);
-      if (!(input instanceof HTMLInputElement) || !row || !Number.isFinite(delta)) return;
-      const base = normalizeOpenvlaPhaseNumber(input.value, row.number ?? 1);
-      applyOpenvlaPhaseNumberChange(
-        row.id,
-        normalizeOpenvlaPhaseNumber(base + delta, base),
-        input
-      );
+      const parentId = target.dataset.parentPhaseId;
+      const main = openvlaPhases.find((item) => item.id === parentId);
+      if (!main) return;
+      if (!Array.isArray(main.waypoints)) main.waypoints = [];
+      main.waypoints.push({
+        id: newOpenvlaPhaseId(),
+        pose_name: "",
+        pose_file: "",
+      });
+      renderOpenvlaPhaseBoard();
+      queueSaveOpenvlaPhases();
       return;
     }
     if (!target.classList.contains("openvla-phase-remove")) return;
     event.preventDefault();
     const phaseId = target.dataset.phaseId;
     if (!phaseId) return;
+    if (target.dataset.waypoint === "1") {
+      const parentId = target.dataset.parentPhaseId;
+      const main = openvlaPhases.find((item) => item.id === parentId);
+      if (!main || !Array.isArray(main.waypoints)) return;
+      main.waypoints = main.waypoints.filter((item) => item.id !== phaseId);
+      openvlaPhaseEditing = false;
+      renderOpenvlaPhaseBoard();
+      queueSaveOpenvlaPhases();
+      return;
+    }
     openvlaPhases = openvlaPhases.filter((item) => item.id !== phaseId);
+    reassignOpenvlaPhaseNumbersInOrder(openvlaPhases);
     openvlaPhaseEditing = false;
     renderOpenvlaPhaseBoard();
     queueSaveOpenvlaPhases();
   });
   board.addEventListener("change", (event) => {
     const target = event.target;
-    if (target instanceof HTMLInputElement && target.classList.contains("openvla-phase-num")) {
-      commitOpenvlaPhaseNumInput(target);
-      return;
-    }
     if (!(target instanceof HTMLSelectElement)) return;
-    const phaseId = target.dataset.phaseId;
-    const row = openvlaPhases.find((item) => item.id === phaseId);
-    if (!row) return;
+    const hit = findOpenvlaBoardRow(target.dataset.phaseId);
+    if (!hit) return;
+    const row = hit.row;
     if (target.classList.contains("openvla-phase-pose-file")) {
       row.pose_file = target.value;
       if (
@@ -1646,9 +1752,11 @@ function bindOpenvlaPhaseBoard() {
     if (target.classList.contains("openvla-phase-pose")) {
       row.pose_file = target.dataset.poseFile || row.pose_file || "";
       row.pose_name = target.value;
-      const linkedId = openvlaPoseIdForName(target.value, row.pose_file);
-      if (linkedId) {
-        row.id = linkedId;
+      if (hit.kind === "main") {
+        const linkedId = openvlaPoseIdForName(target.value, row.pose_file);
+        if (linkedId) {
+          row.id = linkedId;
+        }
       }
       queueSaveOpenvlaPhases();
     }
@@ -1659,12 +1767,13 @@ document.getElementById("openvla-phase-add")?.addEventListener("click", () => {
   const phaseId = newOpenvlaPhaseId();
   openvlaPhases.push({
     id: phaseId,
-    number: nextOpenvlaPhaseNumber(openvlaPhases),
+    number: openvlaPhases.length + 1,
     description: "",
     pose_name: "",
     pose_file: "",
+    waypoints: [],
   });
-  sortOpenvlaPhasesByNumber();
+  reassignOpenvlaPhaseNumbersInOrder(openvlaPhases);
   renderOpenvlaPhaseBoard();
   queueSaveOpenvlaPhases();
   const board = document.getElementById("openvla-phase-board");
@@ -2145,8 +2254,8 @@ function setOpenvlaMotionStatus(text, kind) {
 
 function parseOpenvlaMotionSpeed() {
   const input = document.getElementById("openvla-motion-speed");
-  const raw = input instanceof HTMLInputElement ? Number(input.value) : 0.05;
-  if (!Number.isFinite(raw) || raw < 0.05) {
+  const raw = input instanceof HTMLInputElement ? Number(input.value) : 0.01;
+  if (!Number.isFinite(raw) || raw < 0.01) {
     return null;
   }
   return raw;
@@ -2179,7 +2288,7 @@ async function openvlaMoveToResultPose() {
   }
   const speed = parseOpenvlaMotionSpeed();
   if (speed == null) {
-    setOpenvlaMotionStatus("속도는 0.05 rad/s 이상이어야 합니다.", "err");
+    setOpenvlaMotionStatus("속도는 0.01 rad/s 이상이어야 합니다.", "err");
     return;
   }
   const epoch = ++openvlaMotionEpoch;
@@ -2209,7 +2318,7 @@ async function openvlaMoveToResultPose() {
 async function openvlaStopMotion() {
   if (!openvlaMotionBusy) return;
   const epoch = openvlaMotionEpoch;
-  const speed = parseOpenvlaMotionSpeed() ?? 0.05;
+  const speed = parseOpenvlaMotionSpeed() ?? 0.01;
   let stopped = false;
   try {
     const res = await apiPost("/api/motion/stop", { speed });

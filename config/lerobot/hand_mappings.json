@@ -26,6 +26,8 @@
     "small_box_policy_2": "small-box-hand-poses.json",
     "small_box_policy_3": "small-box-hand-poses.json",
     "small_box_policy_4": "small-box-hand-poses.json",
-    "small_box_policy_5": "small-box-hand-poses.json"
+    "small_box_policy_5": "small-box-hand-poses.json",
+    "big_box_policy_3_(final)_20261129": "big-box-hand-poses.json",
+    "small_box_policy_3(final)_20261128": "small-box-hand-poses.json"
   }
 }
