@@ -13,6 +13,7 @@ _YOLO_SETTINGS = "yolo.json"
 _OPENVLA_DIR = "openvla"
 _OPENVLA_PHASES = "openvla/phases.json"
 _OPENVLA_INSTRUCTIONS = "openvla/instruction_history.json"
+_OPENVLA_ADAPTER_TAG_MAPPINGS = "openvla/adapter_tag_mappings.json"
 _LEROBOT_DIR = "lerobot"
 _LEROBOT_HAND_MAPPINGS = "lerobot/hand_mappings.json"
 _LEROBOT_TAG_MAPPINGS = "lerobot/policy_tag_mappings.json"
@@ -57,6 +58,12 @@ def openvla_instruction_history_file(*, create_dir: bool = False) -> Path:
     if create_dir:
         (model_config_dir(create=True) / _OPENVLA_DIR).mkdir(parents=True, exist_ok=True)
     return model_config_dir() / _OPENVLA_INSTRUCTIONS
+
+
+def openvla_adapter_tag_mappings_file(*, create_dir: bool = False) -> Path:
+    if create_dir:
+        (model_config_dir(create=True) / _OPENVLA_DIR).mkdir(parents=True, exist_ok=True)
+    return model_config_dir() / _OPENVLA_ADAPTER_TAG_MAPPINGS
 
 
 def lerobot_hand_mappings_file(*, create_dir: bool = False) -> Path:

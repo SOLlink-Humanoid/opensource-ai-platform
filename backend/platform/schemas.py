@@ -258,6 +258,19 @@ class OpenVLASetSectionResponse(BaseModel):
     model_version: str | None = None
 
 
+class OpenVLAAdapterTagMappingBody(BaseModel):
+    adapter: str = Field(..., min_length=1)
+    tags: list[str] = Field(default_factory=list)
+
+
+class OpenVLAAdapterTagMappingsResponse(BaseModel):
+    ok: bool = True
+    latest_version: str | None = None
+    max_tags: int = 5
+    adapters: list[str] = Field(default_factory=list)
+    tags_by_adapter: dict[str, list[str]] = Field(default_factory=dict)
+
+
 class LerobotState(BaseModel):
     timestamp: float | None = None
     action_chunk: list[list[float]] = Field(default_factory=list)

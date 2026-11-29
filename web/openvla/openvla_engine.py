@@ -13,7 +13,7 @@ from PIL import Image
 
 from shared.action_layout import load_action_layout
 
-from .action_parser import phase_text_from_action_tail
+from .action_parser import PHASE_TAIL_SCALE, phase_text_from_action_tail
 from .openvla_offline import ensure_custom_code, ensure_model_root
 from .openvla_section_bundle import (
     adapter_key,
@@ -32,6 +32,45 @@ _log = logging.getLogger(__name__)
 _PROMPT = "In: What action should the robot take to {instruction}?\nOut:"
 _G2_UNNORM_KEY = "agibot_g2_full_body"
 _PROMPT_MAX_LENGTH = 512
+# OpenVLA was pretrained with this token between "Out:" and the action tokens.
+_EMPTY_TOKEN_ID = 29871
+# Values openvla-model-factory writes to action_regression_config.json for heads trained on the
+# OpenVLA prompt and pooled at the last text token. Heads saved without them use the older input.
+_POOLING_LAST_TEXT_TOKEN = "last_text_token"
+_PROMPT_OPENVLA = "openvla"
+
+
+@dataclass(frozen=True)
+class _HeadInput:
+    """The input a regression head was trained on, and the unit of its phase tail."""
+
+    openvla_prompt: bool = False
+    last_text_token: bool = False
+    # Phase id = tail * tail_scale. Older datasets stored phase / 10 in the tail.
+    tail_scale: float = PHASE_TAIL_SCALE
+
+
+def _head_input(model_dir: Path) -> _HeadInput:
+    cfg_path = model_dir / "action_regression_config.json"
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return _HeadInput()
+    if not isinstance(raw, dict):
+        return _HeadInput()
+    last_text_token = raw.get("pooling") == _POOLING_LAST_TEXT_TOKEN
+    # The factory does not record the tail unit. Heads in the newer format were all trained
+    # after the dataset switched to whole phase ids, so default to 1 unless the config says.
+    default_scale = 1.0 if last_text_token else PHASE_TAIL_SCALE
+    try:
+        tail_scale = float(raw.get("phase_tail_scale", default_scale))
+    except (TypeError, ValueError):
+        tail_scale = default_scale
+    return _HeadInput(
+        openvla_prompt=raw.get("prompt") == _PROMPT_OPENVLA,
+        last_text_token=last_text_token,
+        tail_scale=tail_scale,
+    )
 
 
 def build_inference_prompt(
@@ -39,22 +78,33 @@ def build_inference_prompt(
     *,
     unnorm_key: str,
     regression_head: bool,
+    openvla_prompt: bool = False,
 ) -> str:
-    """G2 regression / full-body SFT uses the raw instruction string."""
+    """Older G2 regression / full-body SFT heads use the raw instruction string."""
     text = instruction.strip()
+    if openvla_prompt:
+        # Same normalisation as build_regression_prompt in openvla-model-factory.
+        return _PROMPT.format(instruction=text.lower().rstrip(".?! "))
     if regression_head or unnorm_key == _G2_UNNORM_KEY:
         return text
     return _PROMPT.format(instruction=text)
 
 
-def pool_last_token(hidden_states, attention_mask):
-    """Pool the last non-pad token, matching openvla-model-factory/train/regression.py."""
+def pool_last_token(hidden_states, attention_mask, *, after_image_patches: bool = False):
+    """Pool one position per row for the regression head.
+
+    The model inserts the image patches after the first text token, so hidden_states is longer
+    than attention_mask. Older heads were trained on the mask's own last index, which lands on an
+    image patch. after_image_patches shifts it to the last text token, as newer heads expect.
+    """
     import torch
 
     if attention_mask is None:
         return hidden_states[:, -1, :]
     last_idx = attention_mask.long().sum(dim=1) - 1
     last_idx = last_idx.clamp(min=0)
+    if after_image_patches:
+        last_idx = last_idx + (hidden_states.shape[1] - attention_mask.shape[1])
     batch_idx = torch.arange(hidden_states.shape[0], device=hidden_states.device)
     return hidden_states[batch_idx, last_idx, :]
 
@@ -94,12 +144,14 @@ class _ActionHead:
         action_dim: int,
         hidden_size: int = 4096,
         head_layers: int = 2,
+        input_format: _HeadInput = _HeadInput(),
     ):
         import torch
         from torch import nn
 
         self._torch = torch
         self.action_dim = action_dim
+        self.input_format = input_format
         if head_layers < 1:
             raise ValueError("head_layers must be >= 1")
         if head_layers == 1:
@@ -240,6 +292,7 @@ class OpenVLAEngine:
             action_dim=action_dim,
             hidden_size=hidden_size,
             head_layers=head_layers,
+            input_format=_head_input(adapter_dir),
         ).to(self.device)
 
     def _known_section(self, section: str | None) -> str | None:
@@ -323,7 +376,7 @@ class OpenVLAEngine:
         self._head = self._section_heads[name]
         self._active_section = section_id
 
-    def _pool_forward(self, moved: dict[str, Any]):
+    def _pool_forward(self, moved: dict[str, Any], *, last_text_token: bool = False):
         outputs = self._model(
             input_ids=moved.get("input_ids"),
             attention_mask=moved.get("attention_mask"),
@@ -332,7 +385,9 @@ class OpenVLAEngine:
             return_dict=True,
         )
         hidden = outputs.hidden_states[-1]
-        return pool_last_token(hidden, moved.get("attention_mask"))
+        return pool_last_token(
+            hidden, moved.get("attention_mask"), after_image_patches=last_text_token
+        )
 
     def _predict_paired_heads(self, moved: dict[str, Any]) -> OpenVLAInference:
         assert self._active_section is not None
@@ -579,6 +634,7 @@ class OpenVLAEngine:
                         action_dim=action_dim,
                         hidden_size=hidden_size,
                         head_layers=head_layers,
+                        input_format=_head_input(model_dir),
                     ).to(self.device)
                     _log.info(
                         "Loaded action regression head (%s, action_dim=%s, head_layers=%s)",
@@ -643,10 +699,12 @@ class OpenVLAEngine:
         # Paired (joints/phase) bundles keep _head unset but are still regression heads,
         # so they must use the raw instruction prompt they were trained with.
         use_regression = self._head is not None or self._paired_bundle
+        head_input = self._head.input_format if self._head is not None else _HeadInput()
         prompt = build_inference_prompt(
             instruction,
             unnorm_key=unnorm_key,
             regression_head=use_regression,
+            openvla_prompt=head_input.openvla_prompt,
         )
         inputs = self._processor(
             text=prompt,
@@ -655,10 +713,10 @@ class OpenVLAEngine:
             truncation=True,
             max_length=_PROMPT_MAX_LENGTH,
         )
-        if not use_regression:
+        if not use_regression or head_input.openvla_prompt:
             input_ids = inputs["input_ids"]
-            if not torch.all(input_ids[:, -1] == 29871):
-                empty = torch.tensor([[29871]], dtype=input_ids.dtype)
+            if not torch.all(input_ids[:, -1] == _EMPTY_TOKEN_ID):
+                empty = torch.tensor([[_EMPTY_TOKEN_ID]], dtype=input_ids.dtype)
                 inputs["input_ids"] = torch.cat((input_ids, empty), dim=1)
                 if "attention_mask" in inputs:
                     mask = inputs["attention_mask"]
@@ -679,9 +737,14 @@ class OpenVLAEngine:
             if self._paired_bundle:
                 return self._predict_paired_heads(moved)
             if self._head is not None:
-                action = self._head(self._pool_forward(moved))[0].float().cpu().tolist()
+                pooled = self._pool_forward(moved, last_text_token=head_input.last_text_token)
+                action = self._head(pooled)[0].float().cpu().tolist()
                 values = [float(v) for v in action]
                 layout = load_action_layout()
+                if len(values) == layout.openvla_dim:
+                    # Everything downstream multiplies the tail by PHASE_TAIL_SCALE to get the
+                    # phase id, so report it in that unit whatever unit the head was trained on.
+                    values[-1] *= head_input.tail_scale / PHASE_TAIL_SCALE
                 phase = (
                     phase_text_from_action_tail(values)
                     if len(values) == layout.openvla_dim

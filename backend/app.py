@@ -52,6 +52,8 @@ from .openvla.instruction_history_store import (
     load_history,
     record_instruction,
 )
+from .openvla import adapter_tag_map
+from .openvla.adapter_catalog import latest_model_adapters
 from .openvla.openvla_live import OpenVLALiveSnapshot, OpenVLALiveWorker
 from .openvla.openvla_load import start_openvla_load
 from .openvla.openvla_run import resolve_latest_model_version, run_openvla_on_snapshot
@@ -81,6 +83,8 @@ from .platform.schemas import (
     OpenVLAInstructionHistoryResponse,
     OpenVLAModelEntry,
     OpenVLAModelsResponse,
+    OpenVLAAdapterTagMappingBody,
+    OpenVLAAdapterTagMappingsResponse,
     OpenVLASetSectionRequest,
     OpenVLASetSectionResponse,
     OpenVLAState,
@@ -976,6 +980,44 @@ def create_app(
             models=models,
             default_section=settings.openvla_section,
             active_section=active,
+        )
+
+    @app.get(
+        "/api/openvla/adapter-tag-mappings",
+        response_model=OpenVLAAdapterTagMappingsResponse,
+    )
+    def openvla_adapter_tag_mappings() -> OpenVLAAdapterTagMappingsResponse:
+        latest, adapters = latest_model_adapters(settings)
+        return OpenVLAAdapterTagMappingsResponse(
+            latest_version=latest,
+            max_tags=adapter_tag_map.max_tags(),
+            adapters=adapters,
+            tags_by_adapter=adapter_tag_map.tags_by_adapter(),
+        )
+
+    @app.put(
+        "/api/openvla/adapter-tag-mappings",
+        response_model=OpenVLAAdapterTagMappingsResponse,
+    )
+    def openvla_save_adapter_tag_mapping(
+        body: OpenVLAAdapterTagMappingBody,
+    ) -> OpenVLAAdapterTagMappingsResponse:
+        latest, adapters = latest_model_adapters(settings)
+        token = body.adapter.strip()
+        if adapters and token not in adapters:
+            raise HTTPException(
+                status_code=400,
+                detail=f"어댑터 {token!r} 은(는) 최신 모델({latest})에 없습니다.",
+            )
+        try:
+            tags_by_adapter = adapter_tag_map.set_adapter_tags(token, body.tags)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return OpenVLAAdapterTagMappingsResponse(
+            latest_version=latest,
+            max_tags=adapter_tag_map.max_tags(),
+            adapters=adapters,
+            tags_by_adapter=tags_by_adapter,
         )
 
     @app.post("/api/openvla/section", response_model=OpenVLASetSectionResponse)

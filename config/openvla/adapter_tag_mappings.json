@@ -1,0 +1,26 @@
+{
+  "tags_by_adapter": {
+    "1-small": [
+      "small"
+    ],
+    "1-big": [
+      "big"
+    ],
+    "2-small": [
+      "small",
+      "parcel"
+    ],
+    "2-big": [
+      "big",
+      "parcel"
+    ],
+    "3-small": [
+      "small",
+      "parcel"
+    ],
+    "3-big": [
+      "big",
+      "parcel"
+    ]
+  }
+}
