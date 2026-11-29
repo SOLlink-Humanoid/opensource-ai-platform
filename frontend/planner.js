@@ -13,6 +13,7 @@ import {
   getEffectivePlannerRules,
   policyDisplayName,
 } from "./planner_task_settings.js";
+import { getYoloActiveTags } from "./yolo_tag_conditions.js";
 
 const PLANNER_OPENVLA_ERR_PREFIX = "planner-openvla-phase-err-";
 
@@ -22,15 +23,11 @@ export function setPlannerPaneChangeListener(fn) {
   plannerPaneChangeListener = typeof fn === "function" ? fn : null;
 }
 
-function yoloDetectionCountsByTarget(yolo) {
-  const targets = (yolo?.targets || []).filter((row) => row.enabled);
-  const allowed = new Set(targets.map((row) => row.name));
-  const counts = new Map();
-  for (const det of yolo?.detections || []) {
-    if (!allowed.has(det.label)) continue;
-    counts.set(det.label, (counts.get(det.label) || 0) + 1);
+function yoloActiveTagsForPlanner(yolo) {
+  if (Array.isArray(yolo?.active_tags) && yolo.active_tags.length) {
+    return yolo.active_tags.map((tag) => String(tag).trim()).filter(Boolean);
   }
-  return targets.map((row) => [row.name, counts.get(row.name) || 0]);
+  return getYoloActiveTags().map((tag) => String(tag).trim()).filter(Boolean);
 }
 
 function setPlannerYoloMeta(meta, message, { err = false, show = true } = {}) {
@@ -67,36 +64,24 @@ function renderPlannerYolo(yolo) {
 
   setPlannerYoloMeta(meta, null, { show: false });
 
-  const counts = yoloDetectionCountsByTarget(yolo);
-  const detected = counts.filter(([, count]) => count > 0);
-
-  if (!counts.length) {
-    const empty = document.createElement("p");
-    empty.className = "planner-model-empty";
-    empty.textContent = "탐지 타겟 없음";
+  const tags = yoloActiveTagsForPlanner(yolo);
+  if (!tags.length) {
+    const empty = document.createElement("span");
+    empty.className = "yolo-tag-active-empty";
+    empty.textContent = "활성 태그 없음";
     root.appendChild(empty);
     return;
   }
 
-  if (!detected.length) {
-    const empty = document.createElement("p");
-    empty.className = "planner-model-empty";
-    empty.textContent = "탐지된 객체 없음";
-    root.appendChild(empty);
-    return;
+  const wrap = document.createElement("div");
+  wrap.className = "yolo-tag-active";
+  for (const tag of tags) {
+    const chip = document.createElement("span");
+    chip.className = "yolo-tag-active-chip";
+    chip.textContent = tag;
+    wrap.appendChild(chip);
   }
-
-  for (const [label, count] of detected) {
-    const row = document.createElement("div");
-    row.className = "openvla-metric-row planner-openvla-phase-row";
-    const dt = document.createElement("dt");
-    dt.textContent = label;
-    const dd = document.createElement("dd");
-    dd.textContent = `${count}개`;
-    row.appendChild(dt);
-    row.appendChild(dd);
-    root.appendChild(row);
-  }
+  root.appendChild(wrap);
 }
 
 function renderPlannerLerobotPolicyMatch({ yolo, openvla, phaseRows, phaseProfile }) {
@@ -137,6 +122,13 @@ function renderPlannerOpenvlaPhaseProfile(profileName) {
   el.textContent = text || "—";
 }
 
+function renderPlannerOpenvlaInferenceSection(sectionId) {
+  const el = document.getElementById("planner-openvla-inference-section");
+  if (!el) return;
+  const text = String(sectionId || "").trim();
+  el.textContent = text ? `Section ${text}` : "—";
+}
+
 function renderPlannerOpenvlaPhaseBlock(openvla, phaseRows) {
   const phaseEl = document.getElementById("planner-predicted-phase");
   if (!phaseEl) return;
@@ -157,7 +149,8 @@ function renderPlannerOpenvlaPhaseBlock(openvla, phaseRows) {
   );
 }
 
-function renderOpenvlaInference(openvla, phaseRows, phaseProfile) {
+function renderOpenvlaInference(openvla, phaseRows, phaseProfile, inferenceSection) {
+  renderPlannerOpenvlaInferenceSection(inferenceSection);
   renderPlannerOpenvlaPhaseProfile(phaseProfile);
   const grid = document.getElementById("planner-inference-grid");
   const meta = document.getElementById("planner-openvla-meta");
@@ -200,9 +193,10 @@ export function renderPlannerPanel(body) {
   const openvla = body.openvla ?? {};
   const phaseRows = body.openvlaPhaseRows ?? [];
   const phaseProfile = body.openvlaPhaseProfile ?? "";
+  const inferenceSection = body.openvlaInferenceSection ?? "";
   const yolo = body.yolo ?? {};
   renderPlannerYolo(yolo);
-  renderOpenvlaInference(openvla, phaseRows, phaseProfile);
+  renderOpenvlaInference(openvla, phaseRows, phaseProfile, inferenceSection);
   renderPlannerLerobotPolicyMatch({ yolo, openvla, phaseRows, phaseProfile });
 }
 

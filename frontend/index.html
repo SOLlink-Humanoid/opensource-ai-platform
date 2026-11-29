@@ -801,14 +801,14 @@
                 >
                   <div class="planner-run-stack">
                   <div class="planner-card planner-yolo">
-                    <p class="panel-group-title planner-label">탐지 객체 개요</p>
+                    <p class="panel-group-title planner-label">활성 태그</p>
                     <hr class="planner-card-divider" />
                     <p class="planner-meta" id="planner-yolo-meta" hidden></p>
-                    <dl
+                    <div
                       id="planner-yolo-overview"
-                      class="openvla-result-metrics planner-yolo-det-metrics planner-model-body"
+                      class="planner-yolo-active-wrap planner-model-body"
                       aria-live="polite"
-                    ></dl>
+                    ></div>
                   </div>
                   <div class="planner-card planner-inference">
                     <p class="panel-group-title planner-label">OpenVLA 추론 결과</p>
@@ -816,8 +816,12 @@
                     <p class="planner-meta" id="planner-openvla-meta" hidden></p>
                     <dl
                       class="openvla-result-metrics planner-openvla-profile-metric"
-                      aria-label="OpenVLA Phase 프로필"
+                      aria-label="OpenVLA 추론 설정"
                     >
+                      <div class="openvla-metric-row planner-openvla-phase-row">
+                        <dt>선택된 추론 어댑터</dt>
+                        <dd id="planner-openvla-inference-section">—</dd>
+                      </div>
                       <div class="openvla-metric-row planner-openvla-phase-row">
                         <dt>선택된 Phase 프로필</dt>
                         <dd id="planner-openvla-phase-profile">—</dd>
@@ -865,6 +869,53 @@
                     >
                       —
                     </p>
+                    <p
+                      id="planner-lerobot-gap-meta"
+                      class="planner-meta planner-lerobot-gap-meta"
+                    >
+                      LeRobot 정책이 실행 중이 아닙니다
+                    </p>
+                    <dl
+                      id="planner-lerobot-gap-wrap"
+                      class="openvla-result-metrics planner-lerobot-gap-metrics"
+                      hidden
+                      aria-label="LeRobot 목표 vs OpenVLA 오차"
+                    >
+                      <div class="openvla-metric-row openvla-metric-row--phase-errors">
+                        <dt>LeRobot 목표 오차</dt>
+                        <dd>
+                          <dl
+                            class="openvla-part-error-grid"
+                            aria-label="부위별 LeRobot·OpenVLA 관절값 오차"
+                          >
+                            <div class="openvla-part-error-cell">
+                              <dt>왼팔</dt>
+                              <dd>
+                                <span id="planner-lerobot-gap-err-left-arm">—</span>
+                              </dd>
+                            </div>
+                            <div class="openvla-part-error-cell">
+                              <dt>오른팔</dt>
+                              <dd>
+                                <span id="planner-lerobot-gap-err-right-arm">—</span>
+                              </dd>
+                            </div>
+                            <div class="openvla-part-error-cell">
+                              <dt>왼손</dt>
+                              <dd>
+                                <span id="planner-lerobot-gap-err-left-hand">—</span>
+                              </dd>
+                            </div>
+                            <div class="openvla-part-error-cell">
+                              <dt>오른손</dt>
+                              <dd>
+                                <span id="planner-lerobot-gap-err-right-hand">—</span>
+                              </dd>
+                            </div>
+                          </dl>
+                        </dd>
+                      </div>
+                    </dl>
                   </div>
                   </div>
                   <div class="planner-card planner-task-controls">

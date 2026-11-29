@@ -2566,7 +2566,20 @@ body.panel-col-split-dragging * {
   font-size: 0.8rem;
 }
 
-.planner-yolo-det-metrics {
+.planner-lerobot-gap-meta {
+  margin: 0.35rem 0 0;
+  font-size: 0.75rem;
+}
+
+.planner-lerobot-gap-metrics {
+  margin: 0.5rem 0 0;
+}
+
+.planner-yolo-active-wrap {
+  margin: 0;
+}
+
+.planner-yolo-active-wrap .yolo-tag-active {
   margin: 0;
 }
 

@@ -32,6 +32,8 @@ from web.planner.schemas import (
     TaskPolicyRulesResponse,
     LerobotChunkCheckRequest,
     LerobotChunkCheckResponse,
+    LerobotLiveGapRequest,
+    LerobotLiveGapResponse,
     PartialWaistPosesResponse,
     PartialWaistFileGroup,
     PartialWaistPoseInfo,
@@ -48,6 +50,9 @@ from web.planner.partial_pose_catalog import (
 from web.planner.continuous_task_store import ContinuousTaskStore
 from web.planner.task_policy_rules_store import TaskPolicyRulesStore
 from web.planner.lerobot_chunk_analysis import analyze_lerobot_chunk_vs_openvla
+from web.planner.lerobot_live_gap import compute_lerobot_live_gap
+
+from ..lerobot import policy_run
 from web.runtime.joint_motion import JointMotionController
 
 from .planner_board import build_phase_models
@@ -494,3 +499,17 @@ def register_planner_routes(
         except (ValueError, OSError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return LerobotChunkCheckResponse(**result)
+
+    @app.post(
+        "/api/planner/lerobot-live-gap",
+        response_model=LerobotLiveGapResponse,
+    )
+    def lerobot_live_gap(body: LerobotLiveGapRequest) -> LerobotLiveGapResponse:
+        live = policy_run.read_live_policy_targets()
+        state = live.get("state") if live.get("available") else None
+        result = compute_lerobot_live_gap(
+            state if isinstance(state, dict) else None,
+            dict(body.openvla_target_joints),
+            inferred_joints_by_part=dict(body.inferred_joints_by_part),
+        )
+        return LerobotLiveGapResponse(**result)

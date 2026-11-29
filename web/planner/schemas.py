@@ -199,3 +199,16 @@ class LerobotChunkCheckResponse(BaseModel):
     initial_error_sum: float | None = None
     final_error_sum: float | None = None
     converging: bool | None = None
+
+
+class LerobotLiveGapRequest(BaseModel):
+    openvla_target_joints: dict[str, float] = Field(default_factory=dict)
+    inferred_joints_by_part: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class LerobotLiveGapResponse(BaseModel):
+    ok: bool = True
+    available: bool = False
+    error: str = ""
+    publish_tick: int | None = None
+    part_errors: dict[str, float | None] = Field(default_factory=dict)

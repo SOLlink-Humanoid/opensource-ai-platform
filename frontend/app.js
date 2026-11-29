@@ -15,6 +15,12 @@ import {
   setPlannerPaneChangeListener,
 } from "./planner.js";
 import {
+  clearPlannerLerobotLiveGap,
+  refreshPlannerLerobotLiveGap,
+  resetPlannerLerobotGapTrends,
+  setPlannerLerobotGapClient,
+} from "./planner_lerobot_convergence.js";
+import {
   initPlannerTaskRulesCache,
   initPlannerTaskSettings,
   onPlannerSettingsPaneOpen,
@@ -1045,6 +1051,7 @@ async function applyOpenvlaSection(section) {
   if (!id || !openvlaSectionIds.includes(id)) return;
   openvlaSection = id;
   localStorage.setItem(OPENVLA_SECTION_KEY, id);
+  touchPlannerPanel();
   const select = document.getElementById("openvla-section");
   if (select instanceof HTMLSelectElement && select.value !== id) {
     select.value = id;
@@ -1058,6 +1065,7 @@ async function applyOpenvlaSection(section) {
     const data = await apiPost("/api/openvla/section", { section: id });
     openvlaServerSection = String(data.active_section || id);
     openvlaSectionSyncPending = false;
+    touchPlannerPanel();
   } catch (err) {
     console.warn("openvla section", err);
   }
@@ -1089,6 +1097,7 @@ async function loadOpenvlaSections() {
     }
     renderOpenvlaSectionSelect();
     syncOpenvlaSectionWithInferenceProfile();
+    touchPlannerPanel();
     if (openvlaSection && openvlaSection !== openvlaServerSection) {
       await applyOpenvlaSection(openvlaSection);
     }
@@ -2523,6 +2532,9 @@ function renderState(body) {
   }
   renderLerobot(body.lerobot);
   renderPlannerPanel(plannerPanelPayload(openvlaPinned ?? body.openvla, body));
+  void refreshPlannerLerobotLiveGap(openvlaPinned ?? body.openvla, {
+    running: lerobotPolicyState.running,
+  });
 }
 
 let devProfileCache = null;
@@ -2720,6 +2732,13 @@ function plannerLerobotRuntimeSnapshot() {
   };
 }
 
+function plannerOpenvlaInferenceSectionLabel() {
+  const section = String(openvlaSectionValue() || openvlaServerSection || "").trim();
+  if (section) return section;
+  if (openvlaSectionIds.length === 1) return openvlaSectionIds[0];
+  return "";
+}
+
 function plannerPanelPayload(openvla, live = lastLiveBody) {
   const base = live || { planner: {} };
   return {
@@ -2727,6 +2746,7 @@ function plannerPanelPayload(openvla, live = lastLiveBody) {
     openvla,
     openvlaPhaseRows: getOpenvlaInferencePhaseRows(),
     openvlaPhaseProfile: getOpenvlaInferenceProfileName(),
+    openvlaInferenceSection: plannerOpenvlaInferenceSectionLabel(),
     lerobotRuntime: plannerLerobotRuntimeSnapshot(),
   };
 }
@@ -3094,6 +3114,7 @@ syncTabFromUrl();
 setPlannerPaneChangeListener((paneId) => {
   if (paneId === "settings") void onPlannerSettingsPaneOpen();
 });
+setPlannerLerobotGapClient({ apiPost });
 initPlannerPanel();
 initPlannerTaskSettings();
 initPlannerTaskLog();
@@ -3934,6 +3955,8 @@ async function lerobotPolicyStop({ silent = false } = {}) {
     lerobotPolicyState.running = false;
     lerobotPolicyState.runningPolicy = "";
     lerobotPolicyStopPoll();
+    resetPlannerLerobotGapTrends();
+    clearPlannerLerobotLiveGap();
     lerobotRenderTargetsPanel(null);
   } catch (e) {
     if (!silent) {
