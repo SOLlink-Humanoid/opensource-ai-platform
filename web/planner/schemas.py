@@ -116,6 +116,14 @@ class WaistJointsResponse(BaseModel):
     joints: dict[str, float] = Field(default_factory=dict)
 
 
+class PhasePoseJointsResponse(BaseModel):
+    """Joints of the pose configured for one phase of a phase profile."""
+
+    phase_id: str
+    pose_name: str = ""
+    joints: dict[str, float] = Field(default_factory=dict)
+
+
 class TaskActionStep(BaseModel):
     model_config = ConfigDict(extra="allow")
 

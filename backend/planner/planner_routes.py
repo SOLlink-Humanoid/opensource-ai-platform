@@ -39,6 +39,7 @@ from web.planner.schemas import (
     PartialWaistPosesResponse,
     PartialWaistFileGroup,
     PartialWaistPoseInfo,
+    PhasePoseJointsResponse,
     WaistJointsResponse,
     MovePartialWaistRequest,
 )
@@ -384,6 +385,49 @@ def register_planner_routes(
             files=groups,
         )
 
+    def _phase_pose(profile: str, phase_id: str) -> tuple[dict[str, Any], dict[str, float]]:
+        """The phase row and the joints of the pose configured for it."""
+        profile_name = str(profile or "").strip() or phase_store.active_profile()
+        phase_row = next(
+            (
+                row
+                for row in phase_store.phases_for(profile_name)
+                if str(row.get("id") or "") == phase_id
+            ),
+            None,
+        )
+        if not isinstance(phase_row, dict):
+            raise HTTPException(status_code=404, detail="Phase를 찾을 수 없습니다")
+        pose_file = (
+            str(phase_row.get("pose_file") or "").strip()
+            or phase_store.body_pose_file_for(profile_name)
+            or None
+        )
+        pose_name_value = str(phase_row.get("pose_name") or "").strip()
+        joints = None
+        if pose_name_value:
+            joints = pose_catalog.joints_for(pose_name_value, file=pose_file)
+        if not joints:
+            joints = pose_catalog.joints_for_id(phase_id, file=pose_file)
+        if not joints:
+            raise HTTPException(
+                status_code=404,
+                detail="Phase pose에서 관절을 읽을 수 없습니다",
+            )
+        return phase_row, joints
+
+    @app.get("/api/planner/phase-pose-joints", response_model=PhasePoseJointsResponse)
+    def phase_pose_joints(profile: str = "", phase_id: str = "") -> PhasePoseJointsResponse:
+        phase_key = str(phase_id or "").strip()
+        if not phase_key:
+            raise HTTPException(status_code=400, detail="phase_id가 필요합니다")
+        phase_row, joints = _phase_pose(profile, phase_key)
+        return PhasePoseJointsResponse(
+            phase_id=phase_key,
+            pose_name=str(phase_row.get("pose_name") or ""),
+            joints=joints,
+        )
+
     @app.get("/api/planner/waist-joints", response_model=WaistJointsResponse)
     def resolve_waist_joints(
         mode: str = "",
@@ -413,30 +457,7 @@ def register_planner_routes(
                     status_code=400,
                     detail="Phase 연동 모드에는 OpenVLA 다음 Phase가 필요합니다",
                 )
-            profile_name = str(profile or "").strip() or phase_store.active_profile()
-            phases = phase_store.phases_for(profile_name)
-            phase_row = next(
-                (row for row in phases if str(row.get("id") or "") == phase_key),
-                None,
-            )
-            if not isinstance(phase_row, dict):
-                raise HTTPException(status_code=404, detail="Phase를 찾을 수 없습니다")
-            pose_file = (
-                str(phase_row.get("pose_file") or "").strip()
-                or phase_store.body_pose_file_for(profile_name)
-                or None
-            )
-            pose_name_value = str(phase_row.get("pose_name") or "").strip()
-            all_joints = None
-            if pose_name_value:
-                all_joints = pose_catalog.joints_for(pose_name_value, file=pose_file)
-            if not all_joints and phase_key:
-                all_joints = pose_catalog.joints_for_id(phase_key, file=pose_file)
-            if not all_joints:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Phase pose에서 관절을 읽을 수 없습니다",
-                )
+            _, all_joints = _phase_pose(profile, phase_key)
             waist = waist_joints_from_body_map(all_joints)
             if not waist:
                 raise HTTPException(
