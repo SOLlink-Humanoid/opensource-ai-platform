@@ -855,7 +855,7 @@
                   aria-selected="false"
                   aria-controls="planner-pane-settings"
                 >
-                  Task 설정
+                  Phase 연동 설정
                 </button>
               </nav>
               <div class="openvla-side-panes">
@@ -977,14 +977,6 @@
                   </div>
                   </div>
                   <div class="planner-card planner-task-controls">
-                    <label class="openvla-inference-profile-auto planner-task-auto-profile">
-                      <input
-                        type="checkbox"
-                        id="planner-task-auto-profile-tag"
-                        checked
-                      />
-                      <span>Tag 를 통해 자동으로 실행될 Task 선택</span>
-                    </label>
                     <label class="planner-task-command-field" for="planner-task-command">
                       <span class="planner-sublabel planner-task-command-label">명령어</span>
                       <input
@@ -1025,49 +1017,17 @@
                   <div class="planner-settings-stack">
                     <div class="planner-card planner-task-settings-card">
                       <div class="planner-task-profile-group">
-                        <div class="openvla-phase-profiles-row">
-                          <span
-                            class="openvla-phase-profiles-label"
-                            id="planner-task-profiles-label"
-                            >Task 프로필</span
-                          >
-                          <div
-                            id="planner-task-profiles"
-                            class="openvla-phase-profiles"
-                            role="tablist"
-                            aria-labelledby="planner-task-profiles-label"
-                          ></div>
-                        </div>
                         <div
-                          class="openvla-phase-tags-block planner-task-profile-tags-block"
-                          id="planner-task-profile-tags-block"
-                        >
-                          <div class="openvla-phase-tags-row">
-                            <span class="openvla-phase-tags-label">프로필 태그</span>
-                            <div id="planner-task-profile-tags" class="openvla-phase-tags"></div>
-                          </div>
-                          <input
-                            type="text"
-                            id="planner-task-profile-tag-input"
-                            class="openvla-phase-tag-input"
-                            maxlength="48"
-                            spellcheck="false"
-                            placeholder="태그 입력 후 Enter (최대 8개)"
-                            aria-label="Task 프로필 태그 입력"
-                          />
-                        </div>
+                          id="planner-task-profiles"
+                          class="openvla-phase-profiles planner-task-phase-profiles"
+                          role="tablist"
+                          aria-label="OpenVLA Phase 프로필"
+                        ></div>
                         <ul
                           id="planner-task-rules-list"
                           class="planner-task-rules-list"
                           aria-live="polite"
                         ></ul>
-                        <button
-                          type="button"
-                          class="btn-ghost planner-task-rule-add"
-                          id="planner-task-rule-add"
-                        >
-                          Trigger 추가
-                        </button>
                       </div>
                       <p
                         id="planner-task-settings-status"
@@ -1084,6 +1044,48 @@
       </main>
       </div>
     </div>
+    <dialog
+      id="planner-task-section-dialog"
+      class="planner-task-section-dialog"
+      aria-labelledby="planner-task-section-dialog-title"
+    >
+      <div class="planner-task-section-dialog-form">
+        <p id="planner-task-section-dialog-title" class="planner-task-section-dialog-title">
+          시작할 Section을 선택하세요
+        </p>
+        <div id="planner-task-section-step-pick" class="planner-task-section-dialog-step">
+          <div
+            class="planner-task-section-dialog-actions planner-task-section-dialog-actions--stack"
+          >
+            <button type="button" class="btn-primary" data-planner-task-section="1">
+              Section 1
+            </button>
+            <button type="button" class="btn-primary" data-planner-task-section="2">
+              Section 2
+            </button>
+            <button type="button" class="btn-primary" data-planner-task-section="3">
+              Section 3
+            </button>
+          </div>
+        </div>
+        <div
+          id="planner-task-section-step-confirm"
+          class="planner-task-section-dialog-step"
+          hidden
+        >
+          <p
+            id="planner-task-section-adapter-preview"
+            class="planner-task-section-adapter-preview"
+          ></p>
+          <div class="planner-task-section-dialog-actions planner-task-section-dialog-actions--row">
+            <button type="button" class="btn-primary" id="planner-task-section-confirm">
+              확인
+            </button>
+            <button type="button" class="btn-ghost" data-planner-task-section-cancel>취소</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
     <script src="/assets/app.js" type="module"></script>
   </body>
 </html>

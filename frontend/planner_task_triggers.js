@@ -123,7 +123,8 @@ function legacyConditionsFromRule(rule) {
 export function normalizeTrigger(raw) {
   const base = defaultTrigger();
   if (!raw || typeof raw !== "object") return base;
-  const id = String(raw.id || "").trim() || newTriggerId();
+  const phaseId = String(raw.phase_id || raw.openvla_phase_id || "").trim();
+  const id = String(raw.id || phaseId || "").trim() || newTriggerId();
   let conditions = [];
   if (Array.isArray(raw.conditions) && raw.conditions.length) {
     conditions = raw.conditions
@@ -140,6 +141,7 @@ export function normalizeTrigger(raw) {
   const actions = normalizeActions(raw);
   return {
     id,
+    phase_id: phaseId,
     conditions,
     actions,
     // legacy flat fields kept for API round-trip / older tools

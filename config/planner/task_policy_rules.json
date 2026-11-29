@@ -1,23 +1,17 @@
 {
-  "active_profile_id": "tplprof-1795948324846-4f2cd208feefb8",
-  "auto_profile_from_tags": true,
-  "profiles": [
-    {
-      "id": "tplprof-867525bb-a6da-4e7e-ae0b-4bf00798dc9d",
-      "name": "big-box",
-      "tags": [
-        "big"
-      ],
+  "active_phase_profile": "big-box",
+  "by_phase_profile": {
+    "big-box": {
       "triggers": [
         {
-          "id": "rule-1795591626026-43b08fbeb0812",
+          "id": "6a986a674841",
           "name": "",
           "conditions": [
             {
-              "id": "piece-1795947539130-36fd9f67228458",
+              "id": "piece-1795958084005-8df8d50269ede8",
               "kind": "openvla_phase",
-              "openvla_profile": "small-box-horizon",
-              "openvla_phase_id": ""
+              "openvla_profile": "big-box",
+              "openvla_phase_id": "6a986a674841"
             },
             {
               "id": "piece-1795947686728-c5ca68cf485988",
@@ -36,17 +30,46 @@
           "end_yolo_tag": "",
           "end_yolo_label": "",
           "end_yolo_min_count": 1,
-          "actions": [],
+          "actions": [
+            {
+              "id": "act-1795958083554-d27b2838426728",
+              "kind": "lerobot_policy",
+              "policy_id": "",
+              "section": "",
+              "waist_mode": "",
+              "waist_partial_file": "",
+              "waist_pose_name": "",
+              "waist_speed": 0.05
+            },
+            {
+              "id": "act-1795957985663-746abd41298af8",
+              "kind": "waist",
+              "policy_id": "",
+              "section": "",
+              "waist_mode": "partial",
+              "waist_partial_file": "",
+              "waist_pose_name": "",
+              "waist_speed": 0.05
+            }
+          ],
           "policy_id": "",
           "waist_mode": "",
           "waist_partial_file": "",
           "waist_pose_name": "",
-          "waist_speed": 0.05
+          "waist_speed": 0.05,
+          "phase_id": "6a986a674841"
         },
         {
-          "id": "rule-1795593763912-62916e44ae84c8",
+          "id": "58ed5a54a233",
           "name": "",
-          "conditions": [],
+          "conditions": [
+            {
+              "id": "piece-1795958084005-46821c33a7d6a8",
+              "kind": "openvla_phase",
+              "openvla_profile": "big-box",
+              "openvla_phase_id": "58ed5a54a233"
+            }
+          ],
           "openvla_profile": "",
           "openvla_phase_id": "",
           "yolo_tag": "",
@@ -62,17 +85,273 @@
           "waist_mode": "",
           "waist_partial_file": "",
           "waist_pose_name": "",
-          "waist_speed": 0.05
+          "waist_speed": 0.05,
+          "phase_id": "58ed5a54a233"
+        },
+        {
+          "id": "da83933dbd6d",
+          "name": "",
+          "conditions": [
+            {
+              "id": "piece-1795958084005-a2c52ae20ebbb8",
+              "kind": "openvla_phase",
+              "openvla_profile": "big-box",
+              "openvla_phase_id": "da83933dbd6d"
+            }
+          ],
+          "openvla_profile": "",
+          "openvla_phase_id": "",
+          "yolo_tag": "",
+          "yolo_label": "",
+          "yolo_min_count": 1,
+          "end_openvla_profile": "",
+          "end_openvla_phase_id": "",
+          "end_yolo_tag": "",
+          "end_yolo_label": "",
+          "end_yolo_min_count": 1,
+          "actions": [],
+          "policy_id": "",
+          "waist_mode": "",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05,
+          "phase_id": "da83933dbd6d"
+        },
+        {
+          "id": "1767b30c4b24",
+          "name": "",
+          "conditions": [
+            {
+              "id": "piece-1795958084006-0e09635d47426",
+              "kind": "openvla_phase",
+              "openvla_profile": "big-box",
+              "openvla_phase_id": "1767b30c4b24"
+            }
+          ],
+          "openvla_profile": "",
+          "openvla_phase_id": "",
+          "yolo_tag": "",
+          "yolo_label": "",
+          "yolo_min_count": 1,
+          "end_openvla_profile": "",
+          "end_openvla_phase_id": "",
+          "end_yolo_tag": "",
+          "end_yolo_label": "",
+          "end_yolo_min_count": 1,
+          "actions": [],
+          "policy_id": "",
+          "waist_mode": "",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05,
+          "phase_id": "1767b30c4b24"
+        },
+        {
+          "id": "c6bd75843e74",
+          "name": "",
+          "conditions": [
+            {
+              "id": "piece-1795958084006-8d34cc819909b",
+              "kind": "openvla_phase",
+              "openvla_profile": "big-box",
+              "openvla_phase_id": "c6bd75843e74"
+            }
+          ],
+          "openvla_profile": "",
+          "openvla_phase_id": "",
+          "yolo_tag": "",
+          "yolo_label": "",
+          "yolo_min_count": 1,
+          "end_openvla_profile": "",
+          "end_openvla_phase_id": "",
+          "end_yolo_tag": "",
+          "end_yolo_label": "",
+          "end_yolo_min_count": 1,
+          "actions": [],
+          "policy_id": "",
+          "waist_mode": "",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05,
+          "phase_id": "c6bd75843e74"
+        },
+        {
+          "id": "13e5bf64cd85",
+          "name": "",
+          "conditions": [
+            {
+              "id": "piece-1795958084006-70a96ec3aab98",
+              "kind": "openvla_phase",
+              "openvla_profile": "big-box",
+              "openvla_phase_id": "13e5bf64cd85"
+            }
+          ],
+          "openvla_profile": "",
+          "openvla_phase_id": "",
+          "yolo_tag": "",
+          "yolo_label": "",
+          "yolo_min_count": 1,
+          "end_openvla_profile": "",
+          "end_openvla_phase_id": "",
+          "end_yolo_tag": "",
+          "end_yolo_label": "",
+          "end_yolo_min_count": 1,
+          "actions": [],
+          "policy_id": "",
+          "waist_mode": "",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05,
+          "phase_id": "13e5bf64cd85"
+        },
+        {
+          "id": "phase-mx19sdhy",
+          "name": "",
+          "conditions": [
+            {
+              "id": "piece-1795958084006-d53ed557218e7",
+              "kind": "openvla_phase",
+              "openvla_profile": "big-box",
+              "openvla_phase_id": "phase-mx19sdhy"
+            }
+          ],
+          "openvla_profile": "",
+          "openvla_phase_id": "",
+          "yolo_tag": "",
+          "yolo_label": "",
+          "yolo_min_count": 1,
+          "end_openvla_profile": "",
+          "end_openvla_phase_id": "",
+          "end_yolo_tag": "",
+          "end_yolo_label": "",
+          "end_yolo_min_count": 1,
+          "actions": [],
+          "policy_id": "",
+          "waist_mode": "",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05,
+          "phase_id": "phase-mx19sdhy"
+        },
+        {
+          "id": "phase-mx19ux8m",
+          "name": "",
+          "conditions": [
+            {
+              "id": "piece-1795958084006-a81150ed03d2b",
+              "kind": "openvla_phase",
+              "openvla_profile": "big-box",
+              "openvla_phase_id": "phase-mx19ux8m"
+            }
+          ],
+          "openvla_profile": "",
+          "openvla_phase_id": "",
+          "yolo_tag": "",
+          "yolo_label": "",
+          "yolo_min_count": 1,
+          "end_openvla_profile": "",
+          "end_openvla_phase_id": "",
+          "end_yolo_tag": "",
+          "end_yolo_label": "",
+          "end_yolo_min_count": 1,
+          "actions": [],
+          "policy_id": "",
+          "waist_mode": "",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05,
+          "phase_id": "phase-mx19ux8m"
+        },
+        {
+          "id": "phase-mx19v5dw",
+          "name": "",
+          "conditions": [
+            {
+              "id": "piece-1795958084006-63a305752f6a",
+              "kind": "openvla_phase",
+              "openvla_profile": "big-box",
+              "openvla_phase_id": "phase-mx19v5dw"
+            }
+          ],
+          "openvla_profile": "",
+          "openvla_phase_id": "",
+          "yolo_tag": "",
+          "yolo_label": "",
+          "yolo_min_count": 1,
+          "end_openvla_profile": "",
+          "end_openvla_phase_id": "",
+          "end_yolo_tag": "",
+          "end_yolo_label": "",
+          "end_yolo_min_count": 1,
+          "actions": [],
+          "policy_id": "",
+          "waist_mode": "",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05,
+          "phase_id": "phase-mx19v5dw"
+        },
+        {
+          "id": "phase-mx19w02t",
+          "name": "",
+          "conditions": [
+            {
+              "id": "piece-1795958084006-d00e623e4a0ed8",
+              "kind": "openvla_phase",
+              "openvla_profile": "big-box",
+              "openvla_phase_id": "phase-mx19w02t"
+            }
+          ],
+          "openvla_profile": "",
+          "openvla_phase_id": "",
+          "yolo_tag": "",
+          "yolo_label": "",
+          "yolo_min_count": 1,
+          "end_openvla_profile": "",
+          "end_openvla_phase_id": "",
+          "end_yolo_tag": "",
+          "end_yolo_label": "",
+          "end_yolo_min_count": 1,
+          "actions": [],
+          "policy_id": "",
+          "waist_mode": "",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05,
+          "phase_id": "phase-mx19w02t"
+        },
+        {
+          "id": "phase-mx19wf51",
+          "name": "",
+          "conditions": [
+            {
+              "id": "piece-1795958084006-d62dc76b17dc",
+              "kind": "openvla_phase",
+              "openvla_profile": "big-box",
+              "openvla_phase_id": "phase-mx19wf51"
+            }
+          ],
+          "openvla_profile": "",
+          "openvla_phase_id": "",
+          "yolo_tag": "",
+          "yolo_label": "",
+          "yolo_min_count": 1,
+          "end_openvla_profile": "",
+          "end_openvla_phase_id": "",
+          "end_yolo_tag": "",
+          "end_yolo_label": "",
+          "end_yolo_min_count": 1,
+          "actions": [],
+          "policy_id": "",
+          "waist_mode": "",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05,
+          "phase_id": "phase-mx19wf51"
         }
       ]
     },
-    {
-      "id": "tplprof-1795948324846-4f2cd208feefb8",
-      "name": "small-box-vertical",
-      "tags": [
-        "small",
-        "vertical"
-      ],
+    "small-box-vertical": {
       "triggers": [
         {
           "id": "rule-1795591626026-43b08fbeb0812",
@@ -106,12 +385,30 @@
           "waist_mode": "",
           "waist_partial_file": "",
           "waist_pose_name": "",
-          "waist_speed": 0.05
-        },
+          "waist_speed": 0.05,
+          "phase_id": ""
+        }
+      ]
+    },
+    "small-box-horizon": {
+      "triggers": [
         {
-          "id": "rule-1795593763912-62916e44ae84c8",
+          "id": "rule-1795591626026-43b08fbeb0812",
           "name": "",
-          "conditions": [],
+          "conditions": [
+            {
+              "id": "piece-1795947539130-36fd9f67228458",
+              "kind": "openvla_phase",
+              "openvla_profile": "small-box-horizon",
+              "openvla_phase_id": ""
+            },
+            {
+              "id": "piece-1795947686728-c5ca68cf485988",
+              "kind": "yolo_active_tags",
+              "tags": [],
+              "match": "all"
+            }
+          ],
           "openvla_profile": "",
           "openvla_phase_id": "",
           "yolo_tag": "",
@@ -127,9 +424,10 @@
           "waist_mode": "",
           "waist_partial_file": "",
           "waist_pose_name": "",
-          "waist_speed": 0.05
+          "waist_speed": 0.05,
+          "phase_id": ""
         }
       ]
     }
-  ]
+  }
 }

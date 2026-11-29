@@ -24,9 +24,10 @@ import {
   initPlannerTaskRulesCache,
   initPlannerTaskSettings,
   onPlannerSettingsPaneOpen,
+  setPlannerTaskSettingsDeps,
   syncPlannerPolicyCatalog,
 } from "./planner_task_settings.js";
-import { initPlannerTaskLog } from "./planner_task_log.js";
+import { appendPlannerTaskLog, initPlannerTaskLog } from "./planner_task_log.js";
 import {
   setPlannerTaskRunnerDeps,
   startPlannerTask,
@@ -894,6 +895,90 @@ function openvlaAdapterTagsFor(adapterId) {
 
 function scoreOpenvlaAdapterTagsAgainstYolo(tags) {
   return scoreLerobotPolicyTagsAgainstYolo(tags);
+}
+
+function taskSectionChoiceTag(sectionNum) {
+  const n = Math.round(Number(sectionNum));
+  if (!Number.isFinite(n) || n < 1 || n > 99) return "";
+  return `section ${n}`;
+}
+
+function openvlaAdapterIdsForTaskSection(sectionNum) {
+  const sectionTag = taskSectionChoiceTag(sectionNum).toLowerCase();
+  if (!sectionTag || !openvlaSectionIds.length) return [];
+  return openvlaSectionIds.filter((adapterId) => {
+    const tags = openvlaAdapterTagsFor(adapterId).map((t) =>
+      String(t || "").trim().toLowerCase()
+    );
+    return tags.includes(sectionTag);
+  });
+}
+
+function pickOpenvlaAdapterForTaskSection(sectionNum) {
+  const extraTag = taskSectionChoiceTag(sectionNum);
+  if (!extraTag) return null;
+  const candidates = openvlaAdapterIdsForTaskSection(sectionNum);
+  if (!candidates.length) return null;
+  const scores = new Map();
+  for (const id of candidates) {
+    const tags = openvlaAdapterTagsFor(id);
+    const tagSet = new Set(
+      [...tags, extraTag].map((t) => String(t || "").trim()).filter(Boolean)
+    );
+    scores.set(id, scoreOpenvlaAdapterTagsAgainstYolo([...tagSet]));
+  }
+  if (!scores.size) return null;
+  let bestScore = -Infinity;
+  for (const score of scores.values()) {
+    if (score > bestScore) bestScore = score;
+  }
+  if (!Number.isFinite(bestScore)) return null;
+  const minScore = Math.min(...scores.values());
+  const winners = [];
+  for (const [id, score] of scores) {
+    if (score === bestScore) winners.push(id);
+  }
+  if (winners.length === 1) return winners[0];
+  if (bestScore === minScore && candidates.length === 1) return candidates[0];
+  return null;
+}
+
+function disableOpenvlaInferenceAutoSectionForTask() {
+  openvlaInferenceAutoSection = false;
+  localStorage.setItem(OPENVLA_INFERENCE_AUTO_SECTION_KEY, "0");
+  const checkbox = document.getElementById("openvla-inference-auto-section");
+  if (checkbox instanceof HTMLInputElement) {
+    checkbox.checked = false;
+  }
+  syncOpenvlaSectionUi();
+}
+
+function refreshYoloTagsForTaskSectionPick() {
+  const yolo = lastLiveBody?.yolo;
+  if (!yolo) return;
+  updateYoloActiveTagsFromDetections(yolo.detections, yolo.active_tags);
+}
+
+async function ensureOpenvlaAdapterPickContext() {
+  await loadOpenvlaAdapterTagMappings();
+  if (!openvlaSectionIds.length) {
+    await loadOpenvlaSections();
+  }
+  refreshYoloTagsForTaskSectionPick();
+}
+
+async function prepareOpenvlaForTaskStart(sectionNum) {
+  await ensureOpenvlaAdapterPickContext();
+  disableOpenvlaInferenceAutoSectionForTask();
+  const adapterId = pickOpenvlaAdapterForTaskSection(sectionNum);
+  if (!adapterId) {
+    const label = taskSectionChoiceTag(sectionNum);
+    throw new Error(
+      `${label || "Section"} 태그가 있는 Adapter 중 YOLO와 맞는 선택을 하나로 정할 수 없습니다`
+    );
+  }
+  await applyOpenvlaSection(adapterId);
+  return adapterId;
 }
 
 function pickOpenvlaSectionFromYoloAdapterTags() {
@@ -3296,8 +3381,194 @@ async function runOpenvlaInference() {
 
 document.getElementById("openvla-run")?.addEventListener("click", runOpenvlaInference);
 
+let plannerTaskSectionDialogBound = false;
+
+const plannerTaskSectionDialogSession = {
+  finishResolve: null,
+  pendingSection: null,
+};
+
+function resetPlannerTaskSectionDialogUi(dialog) {
+  const title = document.getElementById("planner-task-section-dialog-title");
+  const stepPick = document.getElementById("planner-task-section-step-pick");
+  const stepConfirm = document.getElementById("planner-task-section-step-confirm");
+  const preview = document.getElementById("planner-task-section-adapter-preview");
+  const confirmBtn = document.getElementById("planner-task-section-confirm");
+  if (title instanceof HTMLElement) {
+    title.textContent = "시작할 Section을 선택하세요";
+  }
+  if (stepPick instanceof HTMLElement) stepPick.hidden = false;
+  if (stepConfirm instanceof HTMLElement) stepConfirm.hidden = true;
+  if (preview instanceof HTMLElement) {
+    preview.textContent = "";
+    preview.classList.remove("is-err");
+  }
+  if (confirmBtn instanceof HTMLButtonElement) confirmBtn.disabled = true;
+  if (dialog instanceof HTMLDialogElement && dialog.open) {
+    // no-op: state only
+  }
+}
+
+function showPlannerTaskSectionConfirmStep(sectionNum) {
+  const title = document.getElementById("planner-task-section-dialog-title");
+  const stepPick = document.getElementById("planner-task-section-step-pick");
+  const stepConfirm = document.getElementById("planner-task-section-step-confirm");
+  const preview = document.getElementById("planner-task-section-adapter-preview");
+  const confirmBtn = document.getElementById("planner-task-section-confirm");
+  refreshYoloTagsForTaskSectionPick();
+  const adapterId = pickOpenvlaAdapterForTaskSection(sectionNum);
+  if (title instanceof HTMLElement) {
+    title.textContent = `Section ${sectionNum}`;
+  }
+  if (stepPick instanceof HTMLElement) stepPick.hidden = true;
+  if (stepConfirm instanceof HTMLElement) stepConfirm.hidden = false;
+  if (preview instanceof HTMLElement) {
+    if (adapterId) {
+      preview.textContent = adapterId;
+      preview.classList.remove("is-err");
+    } else {
+      const label = taskSectionChoiceTag(sectionNum);
+      const candidates = openvlaAdapterIdsForTaskSection(sectionNum);
+      if (!candidates.length) {
+        preview.textContent = `${label} 태그가 있는 Adapter가 없습니다`;
+      } else {
+        preview.textContent =
+          `${label} 후보는 ${candidates.join(", ")} 이지만 YOLO 기준으로 하나를 정할 수 없습니다`;
+      }
+      preview.classList.add("is-err");
+    }
+  }
+  if (confirmBtn instanceof HTMLButtonElement) {
+    confirmBtn.disabled = !adapterId;
+  }
+  return adapterId;
+}
+
+function bindPlannerTaskSectionDialog() {
+  if (plannerTaskSectionDialogBound) return;
+  const dialog = document.getElementById("planner-task-section-dialog");
+  if (!(dialog instanceof HTMLDialogElement)) return;
+  plannerTaskSectionDialogBound = true;
+
+  const stepPick = document.getElementById("planner-task-section-step-pick");
+  const confirmBtn = document.getElementById("planner-task-section-confirm");
+  const session = plannerTaskSectionDialogSession;
+
+  const finish = (value) => {
+    const resolve = session.finishResolve;
+    session.finishResolve = null;
+    session.pendingSection = null;
+    if (dialog.open) dialog.close();
+    resetPlannerTaskSectionDialogUi(dialog);
+    resolve?.(value);
+  };
+
+  stepPick?.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const raw = target.getAttribute("data-planner-task-section");
+    if (!raw) return;
+    const sectionNum = Number(raw);
+    if (!Number.isFinite(sectionNum)) return;
+    session.pendingSection = sectionNum;
+    const title = document.getElementById("planner-task-section-dialog-title");
+    const pickEl = document.getElementById("planner-task-section-step-pick");
+    const confirmEl = document.getElementById("planner-task-section-step-confirm");
+    const preview = document.getElementById("planner-task-section-adapter-preview");
+    if (title instanceof HTMLElement) title.textContent = `Section ${sectionNum}`;
+    if (pickEl instanceof HTMLElement) pickEl.hidden = true;
+    if (confirmEl instanceof HTMLElement) confirmEl.hidden = false;
+    if (preview instanceof HTMLElement) {
+      preview.textContent = "…";
+      preview.classList.remove("is-err");
+    }
+    void ensureOpenvlaAdapterPickContext().then(() => {
+      if (session.pendingSection !== sectionNum) return;
+      showPlannerTaskSectionConfirmStep(sectionNum);
+    });
+  });
+
+  dialog.querySelectorAll("[data-planner-task-section-cancel]").forEach((el) => {
+    el.addEventListener("click", () => finish(null));
+  });
+
+  confirmBtn?.addEventListener("click", () => {
+    if (session.pendingSection == null) return;
+    const adapterId = pickOpenvlaAdapterForTaskSection(session.pendingSection);
+    if (!adapterId) return;
+    finish({ sectionNum: session.pendingSection, adapterId });
+  });
+
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    finish(null);
+  });
+
+  dialog.addEventListener("close", () => {
+    if (!session.finishResolve) return;
+    const resolve = session.finishResolve;
+    session.finishResolve = null;
+    session.pendingSection = null;
+    resetPlannerTaskSectionDialogUi(dialog);
+    resolve(null);
+  });
+}
+
+function openPlannerTaskSectionDialog() {
+  bindPlannerTaskSectionDialog();
+  const dialog = document.getElementById("planner-task-section-dialog");
+  if (!(dialog instanceof HTMLDialogElement)) return Promise.resolve(null);
+  const session = plannerTaskSectionDialogSession;
+  return new Promise((resolve) => {
+    if (session.finishResolve) {
+      session.finishResolve(null);
+    }
+    session.finishResolve = resolve;
+    session.pendingSection = null;
+    resetPlannerTaskSectionDialogUi(dialog);
+    if (dialog.parentElement !== document.body) {
+      document.body.appendChild(dialog);
+    }
+    try {
+      if (typeof dialog.showModal === "function") {
+        dialog.showModal();
+      } else {
+        dialog.setAttribute("open", "");
+      }
+    } catch (err) {
+      session.finishResolve = null;
+      resolve(null);
+      return;
+    }
+    void ensureOpenvlaAdapterPickContext();
+  });
+}
+
+async function runPlannerTaskStartSingleInference(sectionNum) {
+  const startBtn = document.getElementById("planner-task-start");
+  if (startBtn instanceof HTMLButtonElement) startBtn.disabled = true;
+  try {
+    const adapterId = await prepareOpenvlaForTaskStart(sectionNum);
+    appendPlannerTaskLog(`Task 시작 — Section ${sectionNum}, Adapter ${adapterId}`);
+    appendPlannerTaskLog("OpenVLA 단일 추론 실행");
+    const openvla = await runOpenvlaInferCore();
+    renderPlannerPanel(plannerPanelPayload(openvla));
+    if (openvla?.error) {
+      appendPlannerTaskLog(`OpenVLA 오류: ${openvla.error}`, { level: "err" });
+    } else {
+      appendPlannerTaskLog("OpenVLA 추론 완료", { level: "ok" });
+    }
+  } catch (err) {
+    appendPlannerTaskLog(err?.message || String(err), { level: "err" });
+  } finally {
+    if (startBtn instanceof HTMLButtonElement && !plannerTaskUiRunning) {
+      startBtn.disabled = !openvlaEngineReady;
+    }
+  }
+}
+
 document.getElementById("planner-task-start")?.addEventListener("click", () => {
-  if (!openvlaEngineReady || plannerTaskUiRunning) return;
+  if (!openvlaEngineReady || plannerTaskUiRunning || openvlaBusy) return;
   const instruction = openvlaInstructionValue();
   if (!instruction) {
     const plannerCommand = document.getElementById("planner-task-command");
@@ -3306,7 +3577,11 @@ document.getElementById("planner-task-start")?.addEventListener("click", () => {
     }
     return;
   }
-  startPlannerTask();
+  void (async () => {
+    const choice = await openPlannerTaskSectionDialog();
+    if (!choice?.sectionNum) return;
+    await runPlannerTaskStartSingleInference(choice.sectionNum);
+  })();
 });
 
 document.getElementById("planner-task-stop")?.addEventListener("click", () => {
@@ -3579,6 +3854,7 @@ setPlannerPaneChangeListener((paneId) => {
 setPlannerLerobotGapClient({ apiPost });
 initPlannerPanel();
 initPlannerTaskSettings();
+setPlannerTaskSettingsDeps({ getOpenvlaPhaseProfileName: getOpenvlaInferenceProfileName });
 initPlannerTaskLog();
 void initPlannerTaskRulesCache();
 setPlannerTaskRunnerDeps({
@@ -3598,6 +3874,7 @@ setPlannerTaskRunnerDeps({
   lerobotPolicyStop,
   lerobotPolicyLoad,
   setTaskUiRunning: setPlannerTaskUiRunning,
+  prepareOpenvlaForTaskStart,
 });
 initLerobotPolicyPanel();
 bootstrap();

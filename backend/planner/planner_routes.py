@@ -28,7 +28,7 @@ from web.planner.schemas import (
     ContinuousTaskProfile,
     StopMotionRequest,
     StopMotionResponse,
-    TaskPlannerProfile,
+    TaskPhaseProfileTriggers,
     TaskPolicyRule,
     TaskPolicyRulesResponse,
     LerobotChunkCheckRequest,
@@ -448,22 +448,30 @@ def register_planner_routes(
     def _task_rules_response() -> TaskPolicyRulesResponse:
         task_rules_store.ensure_file()
         doc = task_rules_store.read()
-        profiles = [
-            TaskPlannerProfile.model_validate(row) for row in doc.get("profiles") or []
-        ]
-        active = str(doc.get("active_profile_id") or "").strip()
+        active = str(doc.get("active_phase_profile") or "").strip()
+        by_raw = doc.get("by_phase_profile") if isinstance(doc.get("by_phase_profile"), dict) else {}
+        by_phase_profile: dict[str, TaskPhaseProfileTriggers] = {}
+        for name, bucket in by_raw.items():
+            key = str(name).strip()
+            if not key or not isinstance(bucket, dict):
+                continue
+            triggers = [
+                TaskPolicyRule.model_validate(row)
+                for row in (bucket.get("triggers") or [])
+                if isinstance(row, dict)
+            ]
+            by_phase_profile[key] = TaskPhaseProfileTriggers(triggers=triggers)
         rules: list[TaskPolicyRule] = []
-        for profile in profiles:
-            if profile.id == active:
-                rules = profile.triggers
-                break
-        if not rules and profiles:
-            rules = profiles[0].triggers
+        if active and active in by_phase_profile:
+            rules = list(by_phase_profile[active].triggers)
+        elif by_phase_profile:
+            first = next(iter(by_phase_profile.values()))
+            rules = list(first.triggers)
+            active = next(iter(by_phase_profile))
         return TaskPolicyRulesResponse(
             file=str(task_rules_store.path),
-            active_profile_id=active or (profiles[0].id if profiles else ""),
-            auto_profile_from_tags=bool(doc.get("auto_profile_from_tags", True)),
-            profiles=profiles,
+            active_phase_profile=active,
+            by_phase_profile=by_phase_profile,
             rules=rules,
         )
 
@@ -476,13 +484,18 @@ def register_planner_routes(
         request: SaveTaskPolicyRulesRequest,
     ) -> TaskPolicyRulesResponse:
         try:
-            if request.profiles:
+            if request.by_phase_profile is not None:
+                by_out: dict[str, dict[str, object]] = {}
+                for name, bucket in request.by_phase_profile.items():
+                    key = str(name).strip()
+                    if not key:
+                        continue
+                    by_out[key] = {
+                        "triggers": [rule.model_dump() for rule in bucket.triggers]
+                    }
                 payload = {
-                    "active_profile_id": request.active_profile_id,
-                    "auto_profile_from_tags": request.auto_profile_from_tags
-                    if request.auto_profile_from_tags is not None
-                    else True,
-                    "profiles": [p.model_dump() for p in request.profiles],
+                    "active_phase_profile": (request.active_phase_profile or "").strip(),
+                    "by_phase_profile": by_out,
                 }
                 task_rules_store.replace(payload)
             elif request.rules is not None:
@@ -490,7 +503,10 @@ def register_planner_routes(
                     [rule.model_dump() for rule in request.rules]
                 )
             else:
-                raise HTTPException(status_code=400, detail="profiles 또는 rules가 필요합니다")
+                raise HTTPException(
+                    status_code=400,
+                    detail="by_phase_profile 또는 rules가 필요합니다",
+                )
         except OSError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         return _task_rules_response()

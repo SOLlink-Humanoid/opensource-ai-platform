@@ -2652,6 +2652,121 @@ body.panel-col-split-dragging * {
   margin: 0;
 }
 
+.planner-task-section-dialog {
+  margin: auto;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  padding: 1.15rem 1.1rem 1.1rem;
+  background: #10141c;
+  color: var(--text);
+  width: min(14.5rem, 88vw);
+  max-width: none;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+}
+
+.planner-task-section-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.planner-task-section-dialog-form {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.85rem;
+  margin: 0;
+}
+
+.planner-task-section-dialog-step {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.planner-task-section-dialog-title {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  color: #e8ecf4;
+}
+
+.planner-task-section-adapter-preview {
+  margin: 0;
+  padding: 0.35rem 0.25rem 0.5rem;
+  min-height: 2.25rem;
+  font-size: 0.84rem;
+  line-height: 1.4;
+  text-align: center;
+  color: #c5cede;
+}
+
+.planner-task-section-adapter-preview.is-err {
+  color: #f0a8a8;
+  font-size: 0.78rem;
+}
+
+.planner-task-section-dialog-divider {
+  width: 100%;
+  margin: 0.15rem 0 0;
+  border: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.planner-task-section-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.planner-task-section-dialog-actions--stack {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+}
+
+.planner-task-section-dialog-actions--stack .btn-primary,
+.planner-task-section-dialog-actions--stack .btn-ghost {
+  display: block;
+  width: 10.5rem;
+  max-width: 100%;
+  flex: none;
+  min-width: 0;
+  box-sizing: border-box;
+  text-align: center;
+  padding: 0.55rem 0.75rem;
+  font-size: 0.82rem;
+  line-height: 1.25;
+}
+
+.planner-task-section-dialog-actions--stack .planner-task-section-dialog-divider {
+  width: 10.5rem;
+  max-width: 100%;
+}
+
+.planner-task-section-dialog-actions--row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  width: 100%;
+}
+
+.planner-task-section-dialog-actions--row .btn-primary,
+.planner-task-section-dialog-actions--row .btn-ghost {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 5.25rem;
+  padding: 0.55rem 0.65rem;
+  font-size: 0.82rem;
+  text-align: center;
+  box-sizing: border-box;
+}
+
 .planner-task-controls {
   display: flex;
   flex-direction: column;
@@ -2853,8 +2968,8 @@ body.panel-col-split-dragging * {
   font-size: 0.72rem;
 }
 
-.planner-task-profile-group .openvla-phase-profiles-row {
-  margin-bottom: 0.2rem;
+.planner-task-phase-profiles {
+  margin-bottom: 0.55rem;
 }
 
 .planner-task-profile-tags-block {
@@ -2895,6 +3010,10 @@ body.panel-col-split-dragging * {
   margin: 0;
   padding-bottom: 0.45rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.planner-task-phase-card .planner-task-rule-head {
+  justify-content: flex-start;
 }
 
 .planner-task-rule-body {

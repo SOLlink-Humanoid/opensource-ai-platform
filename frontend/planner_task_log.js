@@ -60,11 +60,24 @@ export function formatYoloSummary(yolo) {
   return parts.length ? parts.join(", ") : "탐지된 객체 없음";
 }
 
-export function beginPlannerTaskLog({ instruction, yolo, phaseProfile, taskProfile }) {
+export function beginPlannerTaskLog({
+  instruction,
+  yolo,
+  phaseProfile,
+  taskProfile,
+  taskSection,
+  taskAdapter,
+}) {
   refreshPlannerTaskLog();
   appendPlannerTaskLog("Task 시작");
   if (instruction) {
     appendPlannerTaskLog(`명령어: ${instruction}`);
+  }
+  if (taskSection != null && Number.isFinite(Number(taskSection))) {
+    appendPlannerTaskLog(`시작 Section: ${taskSection}`);
+  }
+  if (taskAdapter) {
+    appendPlannerTaskLog(`OpenVLA Adapter: ${taskAdapter}`);
   }
   const profile = String(phaseProfile || "").trim();
   if (profile) {
@@ -88,19 +101,19 @@ export function describeTaskRuleBrief(rule, phaseRows = []) {
 export function logTaskPolicyMatch({ match, phaseRows, yolo, ruleCount }) {
   appendPlannerTaskStage("2. 조건 매칭", `YOLO 스냅샷: ${formatYoloSummary(yolo)}`);
   if (!ruleCount) {
-    appendPlannerTaskLog("Task 설정에 규칙 없음", { level: "err" });
+    appendPlannerTaskLog("Phase 연동 설정에 Phase 카드 없음", { level: "err" });
     return;
   }
-  appendPlannerTaskLog(`등록된 Trigger ${ruleCount}개 — 위에서부터 순서대로 검사`);
+  appendPlannerTaskLog(`등록된 Phase ${ruleCount}개 — 위에서부터 순서대로 검사`);
   if (match?.rule) {
     const rule = match.rule;
     appendPlannerTaskStage(
-      "2. Trigger",
-      `Trigger ${match.index + 1} 발동 — ${describeTaskRuleBrief(rule, phaseRows)}`,
+      "2. Phase",
+      `Phase ${match.index + 1} 발동 — ${describeTaskRuleBrief(rule, phaseRows)}`,
       { level: "ok" }
     );
   } else {
-    appendPlannerTaskLog("어떤 Trigger도 발동하지 않음", { level: "err" });
+    appendPlannerTaskLog("어떤 Phase 조건도 만족하지 않음", { level: "err" });
   }
 }
 
@@ -163,7 +176,7 @@ export function finishPlannerTaskLog({ openvla, yolo, phaseRows, phaseProfile })
 
   const rules = getEffectivePlannerRules();
   if (!rules.length) {
-    appendPlannerTaskLog("LeRobot: Task 설정에 조건 없음");
+    appendPlannerTaskLog("LeRobot: Phase 연동 설정에 조건 없음");
     return;
   }
 

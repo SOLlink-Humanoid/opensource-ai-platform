@@ -1,4 +1,4 @@
-/** Task Planner → Task 설정: Trigger (조건 + 동작) 편집. */
+/** Task Planner → Phase 연동 설정: OpenVLA Phase 프로필별 Trigger 편집. */
 
 import {
   ACTION_KINDS,
@@ -10,17 +10,17 @@ import {
 } from "./planner_task_triggers.js";
 
 const LOCAL_RULES_KEY = "oap-planner-task-policy-rules";
-const TASK_MAX_PROFILE_TAGS = 8;
 
+let settingsDeps = null;
+/** @type {{ active_phase_profile: string, by_phase_profile: Record<string, { triggers: object[] }> }} */
 let taskDoc = {
-  active_profile_id: "",
-  auto_profile_from_tags: true,
-  profiles: [],
+  active_phase_profile: "",
+  by_phase_profile: {},
 };
-/** Profile selected for current Task 실행 (set at Task 시작). */
-let runtimeTaskProfileId = "";
-/** Profile tab open in Task 설정 UI. */
-let activeEditProfileId = "";
+/** OpenVLA phase profile name used for current Task 실행. */
+let runtimePhaseProfileName = "";
+/** Phase profile name open in Phase 연동 설정 UI. */
+let activeEditPhaseProfile = "";
 
 let rules = [];
 let catalog = {
@@ -33,7 +33,10 @@ let catalog = {
 };
 let saveTimer = null;
 let loaded = false;
-let taskProfileRenaming = false;
+
+export function setPlannerTaskSettingsDeps(d) {
+  settingsDeps = d && typeof d === "object" ? d : null;
+}
 
 async function plannerApi(path, options) {
   const res = await fetch(path, { cache: "no-store", ...options });
@@ -50,129 +53,190 @@ async function plannerApi(path, options) {
   return res.json();
 }
 
-function defaultRule() {
-  return defaultTrigger();
+function isMainIntegerPhaseRow(row) {
+  if (!row || typeof row !== "object") return false;
+  if (row.after_phase != null && row.after_phase !== "") return false;
+  const n = Number(row.number);
+  if (!Number.isFinite(n)) return true;
+  return Math.abs(n - Math.round(n)) < 0.001;
 }
 
-function newTaskProfileId() {
-  return typeof crypto !== "undefined" && crypto.randomUUID
-    ? `tplprof-${crypto.randomUUID()}`
-    : `tplprof-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+function openvlaPhaseRowsForProfile(profileName) {
+  const key = String(profileName || "").trim();
+  const bucket = catalog.profiles?.[key];
+  const raw = Array.isArray(bucket?.phases) ? [...bucket.phases] : [];
+  let rows = raw.filter(isMainIntegerPhaseRow);
+  if (!rows.length && raw.length) {
+    rows = raw.filter((row) => !Array.isArray(row.waypoints) || row.waypoints.length === 0);
+    rows = rows.filter(isMainIntegerPhaseRow);
+  }
+  rows.sort((a, b) => {
+    const na = Number(a?.number);
+    const nb = Number(b?.number);
+    if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+    return String(a?.id || "").localeCompare(String(b?.id || ""));
+  });
+  return rows;
 }
 
-function defaultTaskProfile(name = "") {
-  return {
-    id: newTaskProfileId(),
-    name: name || `프로필 ${(taskDoc.profiles?.length || 0) + 1}`,
-    tags: [],
-    triggers: [],
+function phaseCardTitle(phase) {
+  const n = Number(phase?.number);
+  const head = Number.isFinite(n) ? String(Math.round(n)) : "?";
+  const desc = String(phase?.description || "").trim();
+  return desc ? `Phase ${head} — ${desc}` : `Phase ${head}`;
+}
+
+function bindStepToOpenvlaPhase(step, profileName, phase) {
+  const pid = String(phase?.id || "").trim();
+  if (!pid) return normalizeTrigger(step);
+  const normalized = normalizeTrigger({
+    ...(step && typeof step === "object" ? step : {}),
+    id: pid,
+    phase_id: pid,
+  });
+  const other = (normalized.conditions || []).filter((c) => c.kind !== "openvla_phase");
+  const bound = {
+    ...defaultCondition("openvla_phase"),
+    openvla_profile: profileName,
+    openvla_phase_id: pid,
   };
+  normalized.conditions = [bound, ...other];
+  return normalized;
+}
+
+function syncPhaseTriggersForProfile(profileName) {
+  const name = String(profileName || "").trim();
+  if (!name) return;
+  const bucket = ensurePhaseProfileBucket(name);
+  if (!bucket) return;
+  const phases = openvlaPhaseRowsForProfile(name);
+  if (!phases.length) {
+    bucket.triggers = [];
+    return;
+  }
+  const prev = Array.isArray(bucket.triggers) ? bucket.triggers : [];
+  const byPhaseId = new Map();
+  for (const row of prev) {
+    const key = String(row?.phase_id || row?.id || "").trim();
+    if (key) byPhaseId.set(key, row);
+  }
+  const unmapped = prev.filter((row) => {
+    const key = String(row?.phase_id || row?.id || "").trim();
+    return !key || !phases.some((p) => String(p.id) === key);
+  });
+  const next = [];
+  for (let i = 0; i < phases.length; i += 1) {
+    const phase = phases[i];
+    const pid = String(phase.id || "").trim();
+    if (!pid) continue;
+    let step = byPhaseId.get(pid);
+    if (!step && unmapped.length) {
+      step = unmapped.shift();
+    }
+    next.push(bindStepToOpenvlaPhase(step || defaultTrigger(), name, phase));
+  }
+  bucket.triggers = next;
+}
+
+function openvlaPhaseProfileNames() {
+  const keys = Object.keys(catalog.profiles || {});
+  if (keys.length) return keys.sort((a, b) => a.localeCompare(b));
+  return Object.keys(taskDoc.by_phase_profile || {}).sort((a, b) => a.localeCompare(b));
+}
+
+function ensurePhaseProfileBucket(name) {
+  const key = String(name || "").trim();
+  if (!key) return null;
+  if (!taskDoc.by_phase_profile[key]) {
+    taskDoc.by_phase_profile[key] = { triggers: [] };
+  }
+  return taskDoc.by_phase_profile[key];
 }
 
 function normalizeTaskDoc(raw) {
-  const profilesIn = Array.isArray(raw?.profiles) ? raw.profiles : [];
-  let profiles = profilesIn.map((row) => ({
-    id: String(row.id || "").trim() || newTaskProfileId(),
-    name: String(row.name || "").trim() || "기본",
-    tags: Array.isArray(row.tags) ? row.tags.map((t) => String(t).trim()).filter(Boolean) : [],
-    triggers: Array.isArray(row.triggers)
-      ? row.triggers.map((t) => normalizeTrigger(t))
-      : [],
-  }));
-  if (!profiles.length && Array.isArray(raw?.rules)) {
-    profiles = [defaultTaskProfile("기본")];
-    profiles[0].triggers = raw.rules.map((t) => normalizeTrigger(t));
+  if (raw?.by_phase_profile && typeof raw.by_phase_profile === "object") {
+    const by_phase_profile = {};
+    for (const [name, bucket] of Object.entries(raw.by_phase_profile)) {
+      const key = String(name).trim();
+      if (!key) continue;
+      const triggers = Array.isArray(bucket?.triggers)
+        ? bucket.triggers.map((t) => normalizeTrigger(t))
+        : [];
+      by_phase_profile[key] = { triggers };
+    }
+    let active = String(raw.active_phase_profile || "").trim();
+    if (!active || !by_phase_profile[active]) {
+      active = Object.keys(by_phase_profile)[0] || "기본";
+    }
+    if (!Object.keys(by_phase_profile).length) {
+      by_phase_profile[active] = { triggers: [] };
+    }
+    return { active_phase_profile: active, by_phase_profile };
   }
-  if (!profiles.length) {
-    profiles = [defaultTaskProfile("기본")];
+  const by_phase_profile = {};
+  if (Array.isArray(raw?.profiles)) {
+    for (const row of raw.profiles) {
+      const name = String(row?.name || row?.id || "").trim();
+      if (!name) continue;
+      by_phase_profile[name] = {
+        triggers: Array.isArray(row.triggers) ? row.triggers.map((t) => normalizeTrigger(t)) : [],
+      };
+    }
   }
-  let active = String(raw?.active_profile_id || "").trim();
-  if (!active || !profiles.some((p) => p.id === active)) {
-    active = profiles[0].id;
+  if (!Object.keys(by_phase_profile).length && Array.isArray(raw?.rules)) {
+    by_phase_profile.기본 = { triggers: raw.rules.map((t) => normalizeTrigger(t)) };
   }
-  return {
-    active_profile_id: active,
-    auto_profile_from_tags: raw?.auto_profile_from_tags !== false,
-    profiles,
-  };
+  if (!Object.keys(by_phase_profile).length) {
+    by_phase_profile.기본 = { triggers: [] };
+  }
+  let active = String(raw?.active_phase_profile || raw?.active_profile_id || "").trim();
+  if (!active || !by_phase_profile[active]) {
+    active = Object.keys(by_phase_profile)[0];
+  }
+  return { active_phase_profile: active, by_phase_profile };
 }
 
-function getTaskProfileById(id) {
-  const token = String(id || "").trim();
-  return (taskDoc.profiles || []).find((p) => p.id === token) || null;
+function getTriggersBucket(name) {
+  const key = String(name || "").trim();
+  if (!key) return null;
+  return taskDoc.by_phase_profile[key] || null;
 }
 
-function getActiveEditProfile() {
-  const id = activeEditProfileId || taskDoc.active_profile_id;
-  return getTaskProfileById(id) || taskDoc.profiles?.[0] || null;
+function getActiveEditBucket() {
+  const name = activeEditPhaseProfile || taskDoc.active_phase_profile;
+  ensurePhaseProfileBucket(name);
+  return getTriggersBucket(name);
 }
 
 function commitTriggersToActiveEditProfile() {
-  const profile = getActiveEditProfile();
-  if (!profile) return;
-  profile.triggers = collectRulesFromDom();
+  const name = activeEditPhaseProfile || taskDoc.active_phase_profile;
+  const bucket = ensurePhaseProfileBucket(name);
+  if (!bucket) return;
+  bucket.triggers = collectRulesFromDom();
 }
 
-function scoreTaskProfileTags(profile, activeTags) {
-  const activeSet = new Set(
-    activeTags.map((t) => String(t || "").trim().toLowerCase()).filter(Boolean)
+export function setRuntimePhaseProfileForTask(profileName) {
+  runtimePhaseProfileName = String(profileName || "").trim();
+}
+
+export function clearRuntimePhaseProfileForTask() {
+  runtimePhaseProfileName = "";
+}
+
+export function getRuntimePhaseProfileName() {
+  if (runtimePhaseProfileName) return runtimePhaseProfileName;
+  return (
+    settingsDeps?.getOpenvlaPhaseProfileName?.() ||
+    taskDoc.active_phase_profile ||
+    ""
   );
-  if (!activeSet.size) return 0;
-  let score = 0;
-  for (const tag of profile.tags || []) {
-    const needle = String(tag || "").trim().toLowerCase();
-    if (needle && activeSet.has(needle)) score += 1;
-  }
-  return score;
 }
 
-export function pickTaskProfileFromYolo(activeTags) {
-  const profiles = taskDoc.profiles || [];
-  if (!profiles.length) return null;
-  if (!taskDoc.auto_profile_from_tags) {
-    return getTaskProfileById(taskDoc.active_profile_id);
-  }
-  const tags = Array.isArray(activeTags) ? activeTags : [];
-  if (!tags.length) {
-    return getTaskProfileById(taskDoc.active_profile_id);
-  }
-  const scored = profiles.map((p) => ({ profile: p, score: scoreTaskProfileTags(p, tags) }));
-  const best = Math.max(0, ...scored.map((r) => r.score));
-  if (best === 0) {
-    return getTaskProfileById(taskDoc.active_profile_id);
-  }
-  const winners = scored.filter((r) => r.score === best);
-  if (winners.length !== 1) {
-    return getTaskProfileById(taskDoc.active_profile_id);
-  }
-  return winners[0].profile;
-}
-
-export function setRuntimeTaskProfileForTask(profileId) {
-  runtimeTaskProfileId = String(profileId || "").trim();
-}
-
-export function clearRuntimeTaskProfileForTask() {
-  runtimeTaskProfileId = "";
-}
-
-export function getRuntimeTaskProfile() {
-  if (runtimeTaskProfileId) {
-    return getTaskProfileById(runtimeTaskProfileId);
-  }
-  return getTaskProfileById(taskDoc.active_profile_id);
-}
-
-export function taskProfileDisplayName(profile) {
-  if (!profile) return "";
-  return String(profile.name || "").trim() || profile.id.slice(0, 10);
-}
-
-function syncAutoProfileCheckbox() {
-  const auto = document.getElementById("planner-task-auto-profile-tag");
-  if (auto instanceof HTMLInputElement) {
-    auto.checked = taskDoc.auto_profile_from_tags !== false;
-  }
+export function getTriggersForOpenvlaPhaseProfile(profileName) {
+  const name = String(profileName || "").trim();
+  if (!name) return [];
+  const bucket = taskDoc.by_phase_profile[name];
+  return bucket?.triggers ? bucket.triggers.map((row) => ({ ...row })) : [];
 }
 
 function setSettingsStatus(message, { err = false } = {}) {
@@ -343,11 +407,17 @@ function triggerFromRowEl(rowEl) {
   for (const step of rowEl.querySelectorAll(".planner-task-action-step")) {
     actions.push(actionFromEl(step));
   }
-  return normalizeTrigger({
-    id: rowEl.dataset.ruleId || "",
+  const phaseId = rowEl.dataset.phaseId || rowEl.dataset.ruleId || "";
+  const profileName = activeEditPhaseProfile || taskDoc.active_phase_profile;
+  const partial = normalizeTrigger({
+    id: phaseId,
+    phase_id: phaseId,
     conditions,
     actions,
   });
+  const phase = openvlaPhaseRowsForProfile(profileName).find((p) => String(p.id) === phaseId);
+  if (phase) return bindStepToOpenvlaPhase(partial, profileName, phase);
+  return partial;
 }
 
 function collectRulesFromDom() {
@@ -370,155 +440,70 @@ function persistLocal(data) {
 
 function collectTaskDocFromDom() {
   commitTriggersToActiveEditProfile();
-  const auto = document.getElementById("planner-task-auto-profile-tag");
-  const autoOn = auto instanceof HTMLInputElement ? auto.checked : taskDoc.auto_profile_from_tags;
-  const active = activeEditProfileId || taskDoc.active_profile_id;
+  const active = activeEditPhaseProfile || taskDoc.active_phase_profile;
   return {
-    ...taskDoc,
-    active_profile_id: active,
-    auto_profile_from_tags: autoOn,
-    profiles: [...(taskDoc.profiles || [])],
+    active_phase_profile: active,
+    by_phase_profile: { ...taskDoc.by_phase_profile },
   };
 }
 
-function renderTaskProfileTabs() {
+function syncEditProfileToOpenvlaSelection() {
+  const preferred =
+    settingsDeps?.getOpenvlaPhaseProfileName?.() ||
+    catalog.activeProfile ||
+    "";
+  const names = openvlaPhaseProfileNames();
+  if (preferred && (names.includes(preferred) || taskDoc.by_phase_profile[preferred])) {
+    activeEditPhaseProfile = preferred;
+    taskDoc.active_phase_profile = preferred;
+    ensurePhaseProfileBucket(preferred);
+    return;
+  }
+  if (!activeEditPhaseProfile && names.length) {
+    activeEditPhaseProfile = names[0];
+    taskDoc.active_phase_profile = names[0];
+    ensurePhaseProfileBucket(names[0]);
+  }
+}
+
+function renderPhaseProfileTabs() {
   const bar = document.getElementById("planner-task-profiles");
   if (!bar) return;
   bar.innerHTML = "";
-  const profiles = taskDoc.profiles || [];
-  const active = activeEditProfileId || taskDoc.active_profile_id;
-  for (const profile of profiles) {
+  const names = openvlaPhaseProfileNames();
+  const active = activeEditPhaseProfile || taskDoc.active_phase_profile;
+  if (!names.length) {
+    const empty = document.createElement("p");
+    empty.className = "planner-meta";
+    empty.textContent = "OpenVLA Phase 프로필이 없습니다.";
+    bar.appendChild(empty);
+    return;
+  }
+  for (const name of names) {
+    ensurePhaseProfileBucket(name);
     const tab = document.createElement("button");
     tab.type = "button";
     tab.className = "openvla-phase-profile-tab";
     tab.role = "tab";
-    tab.dataset.profileId = profile.id;
-    tab.setAttribute("aria-selected", profile.id === active ? "true" : "false");
-    tab.title = profile.name || profile.id;
-    tab.textContent = profile.name || "프로필";
+    tab.dataset.phaseProfile = name;
+    tab.setAttribute("aria-selected", name === active ? "true" : "false");
+    tab.title = name;
+    tab.textContent = name;
     bar.appendChild(tab);
   }
-  const add = document.createElement("button");
-  add.type = "button";
-  add.className = "openvla-phase-profile-tab openvla-phase-profile-tab--add";
-  add.dataset.action = "add-task-profile";
-  add.setAttribute("aria-label", "Task 프로필 추가");
-  add.textContent = "+";
-  bar.appendChild(add);
 }
 
-function renderTaskProfileTags() {
-  const profile = getActiveEditProfile();
-  const wrap = document.getElementById("planner-task-profile-tags");
-  const input = document.getElementById("planner-task-profile-tag-input");
-  if (!wrap) return;
-  wrap.innerHTML = "";
-  const tags = profile?.tags || [];
-  if (!tags.length) {
-    const empty = document.createElement("p");
-    empty.className = "openvla-phase-tags-empty";
-    empty.textContent = "태그 없음";
-    wrap.appendChild(empty);
-  } else {
-    for (const text of tags) {
-      const chip = document.createElement("span");
-      chip.className = "openvla-phase-tag";
-      const chipLabel = document.createElement("span");
-      chipLabel.className = "openvla-phase-tag-label";
-      chipLabel.textContent = text;
-      const removeBtn = document.createElement("button");
-      removeBtn.type = "button";
-      removeBtn.className = "openvla-phase-tag-remove";
-      removeBtn.textContent = "×";
-      removeBtn.addEventListener("click", (e) => {
-        e.preventDefault();
-        if (!profile) return;
-        profile.tags = profile.tags.filter((t) => t !== text);
-        renderTaskProfileTags();
-        scheduleSave();
-      });
-      chip.append(chipLabel, removeBtn);
-      wrap.appendChild(chip);
-    }
-  }
-  if (input instanceof HTMLInputElement) {
-    input.disabled = tags.length >= TASK_MAX_PROFILE_TAGS;
-    input.placeholder =
-      tags.length >= TASK_MAX_PROFILE_TAGS
-        ? `태그는 최대 ${TASK_MAX_PROFILE_TAGS}개`
-        : `태그 입력 후 Enter (최대 ${TASK_MAX_PROFILE_TAGS}개)`;
-  }
-}
-
-function switchTaskProfile(profileId) {
-  const next = String(profileId || "").trim();
-  if (!next || next === activeEditProfileId) return;
-  const hit = getTaskProfileById(next);
-  if (!hit) return;
+function switchPhaseProfile(name) {
+  const next = String(name || "").trim();
+  if (!next || next === activeEditPhaseProfile) return;
   commitTriggersToActiveEditProfile();
-  activeEditProfileId = next;
-  taskDoc.active_profile_id = next;
-  renderTaskProfileTabs();
-  renderTaskProfileTags();
+  activeEditPhaseProfile = next;
+  taskDoc.active_phase_profile = next;
+  ensurePhaseProfileBucket(next);
+  syncPhaseTriggersForProfile(next);
+  renderPhaseProfileTabs();
   renderRulesList();
   scheduleSave();
-}
-
-function addTaskProfile() {
-  commitTriggersToActiveEditProfile();
-  const profile = defaultTaskProfile();
-  taskDoc.profiles = [...(taskDoc.profiles || []), profile];
-  activeEditProfileId = profile.id;
-  taskDoc.active_profile_id = profile.id;
-  renderTaskProfileTabs();
-  renderTaskProfileTags();
-  renderRulesList();
-  scheduleSave();
-}
-
-function beginTaskProfileRename(profileId) {
-  const bar = document.getElementById("planner-task-profiles");
-  const profile = getTaskProfileById(profileId);
-  if (!bar || !profile || taskProfileRenaming) return;
-  taskProfileRenaming = true;
-  bar.innerHTML = "";
-  const input = document.createElement("input");
-  input.type = "text";
-  input.className = "openvla-phase-profile-rename";
-  input.value = profile.name || "";
-  input.spellcheck = false;
-  input.setAttribute("aria-label", "Task 프로필 이름");
-  bar.appendChild(input);
-  input.focus();
-  input.select();
-
-  const cancel = () => {
-    taskProfileRenaming = false;
-    renderTaskProfileTabs();
-  };
-
-  const commit = () => {
-    const next = input.value.trim();
-    taskProfileRenaming = false;
-    if (!next || next === profile.name) {
-      renderTaskProfileTabs();
-      return;
-    }
-    profile.name = next;
-    renderTaskProfileTabs();
-    scheduleSave();
-  };
-
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      commit();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      cancel();
-    }
-  });
-  input.addEventListener("blur", () => commit());
 }
 
 function scheduleSave() {
@@ -530,8 +515,8 @@ function scheduleSave() {
 
 async function flushSave() {
   taskDoc = collectTaskDocFromDom();
-  const profile = getActiveEditProfile();
-  rules = profile?.triggers || collectRulesFromDom();
+  const bucket = getActiveEditBucket();
+  rules = bucket?.triggers || collectRulesFromDom();
   persistLocal(taskDoc);
   if (!catalog.policies.length) {
     try {
@@ -541,23 +526,20 @@ async function flushSave() {
       /* ignore */
     }
   }
-  setSettingsStatus("저장 중…");
   try {
     const data = await plannerApi("/api/planner/task-policy-rules", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        active_profile_id: taskDoc.active_profile_id,
-        auto_profile_from_tags: taskDoc.auto_profile_from_tags,
-        profiles: taskDoc.profiles,
+        active_phase_profile: taskDoc.active_phase_profile,
+        by_phase_profile: taskDoc.by_phase_profile,
       }),
     });
     taskDoc = normalizeTaskDoc(data);
-    activeEditProfileId = taskDoc.active_profile_id;
-    rules = getActiveEditProfile()?.triggers || [];
+    activeEditPhaseProfile = taskDoc.active_phase_profile;
+    rules = getActiveEditBucket()?.triggers || [];
     persistLocal(taskDoc);
-    setSettingsStatus("저장됨");
-    window.setTimeout(() => setSettingsStatus(""), 1200);
+    setSettingsStatus("");
   } catch (e) {
     setSettingsStatus(`서버 저장 실패 (로컬만 유지): ${e.message}`, { err: true });
   }
@@ -722,20 +704,6 @@ function buildConditionRow(cond, card) {
       scheduleSave();
     });
     body.append(mkField("일치 방식", matchSel), mkField("활성 태그", wrap), tagInput);
-  } else if (kind === "openvla_phase") {
-    const profileSel = document.createElement("select");
-    profileSel.dataset.field = "openvla_profile";
-    fillProfileSelect(profileSel, cond.openvla_profile || "");
-    profileSel.addEventListener("change", () => {
-      const phaseSel = li.querySelector('[data-field="openvla_phase_id"]');
-      if (phaseSel) fillPhaseSelect(phaseSel, profileSel.value, "");
-      scheduleSave();
-    });
-    const phaseSel = document.createElement("select");
-    phaseSel.dataset.field = "openvla_phase_id";
-    fillPhaseSelect(phaseSel, cond.openvla_profile, cond.openvla_phase_id || "");
-    phaseSel.addEventListener("change", scheduleSave);
-    body.append(mkField("Phase 프로필", profileSel), mkField("다음 Phase", phaseSel));
   } else if (kind === "yolo_detection") {
     const yoloSel = document.createElement("select");
     yoloSel.dataset.field = "label";
@@ -753,7 +721,7 @@ function buildConditionRow(cond, card) {
   } else {
     const hint = document.createElement("p");
     hint.className = "planner-meta planner-task-end-hint";
-    hint.textContent = "추론·모션 스냅샷이 이 조건을 만족하면 Trigger가 발동합니다.";
+    hint.textContent = "추론·모션 스냅샷이 이 조건을 만족하면 Phase 카드가 발동합니다.";
     body.appendChild(hint);
   }
 
@@ -841,7 +809,7 @@ function appendCondition(card, kind) {
 }
 
 function appendAction(card, kind) {
-  const list = card.querySelector(".planner-task-action-list");
+  const list = card.querySelector(".planner-task-act-list");
   const empty = list?.querySelector(".planner-task-actions-empty");
   if (empty) empty.remove();
   const step = defaultActionStep(kind);
@@ -849,34 +817,21 @@ function appendAction(card, kind) {
   scheduleSave();
 }
 
-function buildRuleRow(rule, index) {
-  const trigger = normalizeTrigger(rule);
+function buildPhaseCardRow(phase, rule) {
+  const profileName = activeEditPhaseProfile || taskDoc.active_phase_profile;
+  const trigger = bindStepToOpenvlaPhase(rule, profileName, phase);
   const li = document.createElement("li");
-  li.className = "planner-task-rule";
-  li.dataset.ruleId = trigger.id;
+  li.className = "planner-task-rule planner-task-phase-card";
+  const phaseId = String(phase?.id || trigger.phase_id || trigger.id || "");
+  li.dataset.ruleId = phaseId;
+  li.dataset.phaseId = phaseId;
 
   const head = document.createElement("div");
   head.className = "planner-task-rule-head";
   const title = document.createElement("span");
   title.className = "planner-task-rule-title";
-  title.textContent = `Trigger ${index + 1}`;
-  const remove = document.createElement("button");
-  remove.type = "button";
-  remove.className = "btn-ghost planner-task-rule-remove";
-  remove.textContent = "삭제";
-  remove.addEventListener("click", () => {
-    li.remove();
-    renumberRuleTitles();
-    const profile = getActiveEditProfile();
-    if (profile) {
-      profile.triggers = collectRulesFromDom();
-      rules = profile.triggers;
-    } else {
-      rules = collectRulesFromDom();
-    }
-    scheduleSave();
-  });
-  head.append(title, remove);
+  title.textContent = phaseCardTitle(phase);
+  head.append(title);
 
   const condTitle = document.createElement("p");
   condTitle.className = "planner-task-section-label";
@@ -884,7 +839,7 @@ function buildRuleRow(rule, index) {
 
   const condList = document.createElement("ul");
   condList.className = "planner-task-action-list planner-task-cond-list";
-  const conditions = trigger.conditions || [];
+  const conditions = (trigger.conditions || []).filter((c) => c.kind !== "openvla_phase");
   if (conditions.length) {
     for (const cond of conditions) condList.appendChild(buildConditionRow(cond, li));
   } else {
@@ -899,7 +854,7 @@ function buildRuleRow(rule, index) {
   const condKindSel = document.createElement("select");
   condKindSel.className = "planner-task-action-kind-select";
   for (const [val, label] of Object.entries(CONDITION_KINDS)) {
-    if (val === "yolo_detection") continue;
+    if (val === "yolo_detection" || val === "openvla_phase") continue;
     appendOption(condKindSel, val, label);
   }
   const condAddBtn = document.createElement("button");
@@ -921,15 +876,10 @@ function buildRuleRow(rule, index) {
   actTitle.textContent = "발동 시 동작";
 
   const actList = document.createElement("ul");
-  actList.className = "planner-task-action-list";
+  actList.className = "planner-task-action-list planner-task-act-list";
   const actions = trigger.actions || [];
-  if (actions.length) {
-    for (const step of actions) actList.appendChild(buildActionStep(step, li));
-  } else {
-    const empty = document.createElement("li");
-    empty.className = "planner-meta planner-task-actions-empty";
-    empty.textContent = "허리 · Adapter 변경 · LeRobot 실행 등을 추가하세요.";
-    actList.appendChild(empty);
+  for (const step of actions) {
+    actList.appendChild(buildActionStep(step, li));
   }
 
   const actAddBar = document.createElement("div");
@@ -958,29 +908,25 @@ function buildRuleRow(rule, index) {
   return li;
 }
 
-function renumberRuleTitles() {
-  const list = document.getElementById("planner-task-rules-list");
-  if (!list) return;
-  list.querySelectorAll(".planner-task-rule").forEach((row, i) => {
-    const title = row.querySelector(".planner-task-rule-title");
-    if (title) title.textContent = `Trigger ${i + 1}`;
-  });
-}
-
 function renderRulesList() {
   const list = document.getElementById("planner-task-rules-list");
   if (!list) return;
   list.innerHTML = "";
-  const profile = getActiveEditProfile();
-  const rows = profile?.triggers?.length ? profile.triggers : rules;
-  rows.forEach((rule, index) => {
-    list.appendChild(buildRuleRow(rule, index));
-  });
-  if (!rows.length) {
+  const profileName = activeEditPhaseProfile || taskDoc.active_phase_profile;
+  syncPhaseTriggersForProfile(profileName);
+  const phases = openvlaPhaseRowsForProfile(profileName);
+  const bucket = getActiveEditBucket();
+  const rows = bucket?.triggers || [];
+  rules = rows;
+  for (let i = 0; i < phases.length; i += 1) {
+    const step = rows[i] || bindStepToOpenvlaPhase(defaultTrigger(), profileName, phases[i]);
+    list.appendChild(buildPhaseCardRow(phases[i], step));
+  }
+  if (!phases.length) {
     const empty = document.createElement("p");
     empty.className = "planner-meta planner-task-rules-empty";
     empty.textContent =
-      "Trigger가 없습니다. 아래 「Trigger 추가」로 발동 조건과 실행 동작을 구성하세요.";
+      "이 OpenVLA Phase 프로필에 등록된 Phase가 없습니다. OpenVLA 목표 프로필 설정에서 Phase를 추가하세요.";
     list.appendChild(empty);
   }
 }
@@ -1015,10 +961,9 @@ async function loadRules() {
   try {
     const data = await plannerApi("/api/planner/task-policy-rules");
     taskDoc = normalizeTaskDoc(data);
-    activeEditProfileId = taskDoc.active_profile_id;
-    rules = getActiveEditProfile()?.triggers || [];
+    activeEditPhaseProfile = taskDoc.active_phase_profile;
+    rules = getActiveEditBucket()?.triggers || [];
     persistLocal(taskDoc);
-    syncAutoProfileCheckbox();
     return;
   } catch {
     /* offline */
@@ -1028,14 +973,13 @@ async function loadRules() {
     if (raw) {
       const parsed = JSON.parse(raw);
       taskDoc = normalizeTaskDoc(parsed);
-      activeEditProfileId = taskDoc.active_profile_id;
-      rules = getActiveEditProfile()?.triggers || [];
+      activeEditPhaseProfile = taskDoc.active_phase_profile;
+      rules = getActiveEditBucket()?.triggers || [];
     }
   } catch {
     taskDoc = normalizeTaskDoc({});
     rules = [];
   }
-  syncAutoProfileCheckbox();
 }
 
 export function getPlannerTaskPolicyRules() {
@@ -1043,16 +987,16 @@ export function getPlannerTaskPolicyRules() {
 }
 
 export function getEffectivePlannerRules() {
-  if (runtimeTaskProfileId) {
-    const runtime = getRuntimeTaskProfile();
-    return (runtime?.triggers || []).map((row) => ({ ...row }));
+  const profileName = getRuntimePhaseProfileName();
+  if (profileName) {
+    return getTriggersForOpenvlaPhaseProfile(profileName);
   }
   const list = document.getElementById("planner-task-rules-list");
   if (list?.querySelector(".planner-task-rule")) {
     return collectRulesFromDom();
   }
-  const edit = getActiveEditProfile();
-  const source = edit?.triggers?.length ? edit.triggers : rules;
+  const bucket = getActiveEditBucket();
+  const source = bucket?.triggers?.length ? bucket.triggers : rules;
   return source.map((row) => ({ ...row }));
 }
 
@@ -1088,9 +1032,8 @@ export async function onPlannerSettingsPaneOpen() {
       await loadRules();
       loaded = true;
     }
-    syncAutoProfileCheckbox();
-    renderTaskProfileTabs();
-    renderTaskProfileTags();
+    syncEditProfileToOpenvlaSelection();
+    renderPhaseProfileTabs();
     renderRulesList();
     setSettingsStatus("");
   } catch (e) {
@@ -1103,74 +1046,11 @@ export function initPlannerTaskSettings() {
   if (profileBar && profileBar.dataset.bound !== "1") {
     profileBar.dataset.bound = "1";
     profileBar.addEventListener("click", (event) => {
-      if (taskProfileRenaming) return;
       const target = event.target;
       if (!(target instanceof HTMLElement)) return;
-      const addBtn = target.closest("[data-action='add-task-profile']");
-      if (addBtn) {
-        event.preventDefault();
-        addTaskProfile();
-        return;
-      }
-      const tab = target.closest(".openvla-phase-profile-tab[data-profile-id]");
+      const tab = target.closest(".openvla-phase-profile-tab[data-phase-profile]");
       if (!tab) return;
-      switchTaskProfile(tab.dataset.profileId);
-    });
-    profileBar.addEventListener("dblclick", (event) => {
-      if (taskProfileRenaming) return;
-      const target = event.target;
-      if (!(target instanceof HTMLElement)) return;
-      const tab = target.closest(".openvla-phase-profile-tab[data-profile-id]");
-      if (!tab) return;
-      const profileId = tab.dataset.profileId;
-      if (!profileId) return;
-      event.preventDefault();
-      beginTaskProfileRename(profileId);
-    });
-  }
-  const auto = document.getElementById("planner-task-auto-profile-tag");
-  if (auto && auto.dataset.bound !== "1") {
-    auto.dataset.bound = "1";
-    auto.addEventListener("change", () => {
-      taskDoc.auto_profile_from_tags = auto.checked;
-      scheduleSave();
-    });
-  }
-  const tagInput = document.getElementById("planner-task-profile-tag-input");
-  if (tagInput && tagInput.dataset.bound !== "1") {
-    tagInput.dataset.bound = "1";
-    tagInput.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter") return;
-      event.preventDefault();
-      const profile = getActiveEditProfile();
-      if (!profile) return;
-      const value = String(tagInput.value || "").trim();
-      if (!value) return;
-      tagInput.value = "";
-      if (profile.tags.includes(value)) return;
-      if (profile.tags.length >= TASK_MAX_PROFILE_TAGS) return;
-      profile.tags.push(value);
-      renderTaskProfileTags();
-      scheduleSave();
-    });
-  }
-  const addBtn = document.getElementById("planner-task-rule-add");
-  if (addBtn && addBtn.dataset.bound !== "1") {
-    addBtn.dataset.bound = "1";
-    addBtn.addEventListener("click", () => {
-      const profile = getActiveEditProfile();
-      if (!profile) return;
-      const list = document.getElementById("planner-task-rules-list");
-      if (!list) return;
-      const empty = list.querySelector(".planner-task-rules-empty");
-      if (empty) empty.remove();
-      profile.triggers = collectRulesFromDom();
-      const rule = defaultRule();
-      profile.triggers.push(rule);
-      rules = profile.triggers;
-      const index = profile.triggers.length - 1;
-      list.appendChild(buildRuleRow(rule, index));
-      scheduleSave();
+      switchPhaseProfile(tab.dataset.phaseProfile);
     });
   }
 }

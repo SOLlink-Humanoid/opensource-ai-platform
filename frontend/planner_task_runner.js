@@ -10,14 +10,12 @@ import {
   logTaskPolicyMatch,
 } from "./planner_task_log.js";
 import {
-  clearRuntimeTaskProfileForTask,
+  clearRuntimePhaseProfileForTask,
   getEffectivePlannerRules,
-  getRuntimeTaskProfile,
+  getRuntimePhaseProfileName,
   initPlannerTaskRulesCache,
-  pickTaskProfileFromYolo,
   policyDisplayName,
-  setRuntimeTaskProfileForTask,
-  taskProfileDisplayName,
+  setRuntimePhaseProfileForTask,
 } from "./planner_task_settings.js";
 import { executeTaskRuleActions, ruleHasRunnableActions } from "./planner_task_actions.js";
 import { formatOpenvlaResultPhaseText, openvlaHasResultPhase } from "./openvla_phase_display.js";
@@ -245,7 +243,7 @@ function resolvePolicyMatch(liveBody, openvla, phaseRows, phaseProfile) {
   });
 }
 
-async function runPlannerTaskLoop() {
+async function runPlannerTaskLoop({ sectionNum } = {}) {
   requireDeps();
   if (taskRun.active) return;
   const abort = new AbortController();
@@ -254,15 +252,24 @@ async function runPlannerTaskLoop() {
 
   await initPlannerTaskRulesCache();
 
+  let taskStartAdapter = "";
+  try {
+    if (sectionNum != null && deps.prepareOpenvlaForTaskStart) {
+      taskStartAdapter = await deps.prepareOpenvlaForTaskStart(sectionNum);
+    }
+  } catch (e) {
+    taskRun = { active: false, abort: null, cycle: 0 };
+    deps.setTaskUiRunning?.(false);
+    appendPlannerTaskLog(e?.message || String(e), { level: "err" });
+    return;
+  }
+
   const instruction = deps.openvlaInstructionValue?.() || "";
   const phaseProfile = deps.getOpenvlaInferenceProfileName?.() || "";
   let liveBody = await fetchLive();
-  const yoloActiveTags = Array.isArray(liveBody?.yolo?.active_tags)
-    ? liveBody.yolo.active_tags
-    : [];
-  const pickedProfile = pickTaskProfileFromYolo(yoloActiveTags);
-  if (pickedProfile?.id) {
-    setRuntimeTaskProfileForTask(pickedProfile.id);
+  const openvlaPhaseProfile = deps.getOpenvlaInferenceProfileName?.() || "";
+  if (openvlaPhaseProfile) {
+    setRuntimePhaseProfileForTask(openvlaPhaseProfile);
   }
 
   let completedCycles = 0;
@@ -272,7 +279,9 @@ async function runPlannerTaskLoop() {
       instruction,
       yolo: liveBody?.yolo,
       phaseProfile,
-      taskProfile: taskProfileDisplayName(getRuntimeTaskProfile()),
+      taskProfile: getRuntimePhaseProfileName(),
+      taskSection: sectionNum,
+      taskAdapter: taskStartAdapter,
     });
 
     while (taskRun.cycle < MAX_TASK_CYCLES) {
@@ -303,7 +312,7 @@ async function runPlannerTaskLoop() {
         ruleCount: rules.length,
       });
       if (!match?.rule) {
-        stopReason = "Trigger 없음";
+        stopReason = "매칭 Phase 없음";
         deps.renderPlannerPanel?.();
         break;
       }
@@ -409,7 +418,7 @@ async function runPlannerTaskLoop() {
       /* ignore */
     }
   } finally {
-    clearRuntimeTaskProfileForTask();
+    clearRuntimePhaseProfileForTask();
     const cycles = completedCycles;
     taskRun = { active: false, abort: null, cycle: 0 };
     deps.setTaskUiRunning?.(false);
@@ -425,6 +434,6 @@ async function runPlannerTaskLoop() {
   }
 }
 
-export function startPlannerTask() {
-  void runPlannerTaskLoop();
+export function startPlannerTask(options = {}) {
+  void runPlannerTaskLoop(options);
 }
