@@ -370,15 +370,81 @@ body {
   cursor: not-allowed;
 }
 
-.openvla-section-field {
+.openvla-labeled-control {
   display: flex;
-  flex-direction: column;
-  gap: 0.28rem;
-  margin: -0.15rem 0 0.55rem;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
 }
 
-.openvla-section-field[hidden] {
+.openvla-labeled-control--grow {
+  flex: 1 1 12rem;
+}
+
+.openvla-labeled-control--full {
+  width: 100%;
+}
+
+.openvla-labeled-control--full .openvla-section-select {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: none;
+}
+
+.openvla-command-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-bottom: 0.5rem;
+}
+
+.openvla-section-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.openvla-section-block[hidden] {
   display: none;
+}
+
+.openvla-section-auto {
+  margin: 0;
+}
+
+.openvla-inference-settings-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.openvla-adapter-tag-map-list {
+  margin: 0;
+}
+
+.openvla-adapter-tag-model {
+  margin: -0.15rem 0 0.35rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.openvla-adapter-tag-model[hidden] {
+  display: none;
+}
+
+.openvla-actions--instruction {
+  margin-bottom: 0;
+}
+
+.openvla-labeled-control .openvla-instruction-combo {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.openvla-section-field {
+  flex: 0 1 auto;
+  max-width: 100%;
 }
 
 .openvla-section-label {
@@ -388,7 +454,10 @@ body {
 }
 
 .openvla-section-select {
-  width: 100%;
+  width: auto;
+  min-width: 6.5rem;
+  max-width: 11rem;
+  flex: 1 1 auto;
   box-sizing: border-box;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -411,15 +480,13 @@ body {
 .openvla-actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   gap: 0.5rem 0.65rem;
   margin-bottom: 0.5rem;
 }
 
 .openvla-instruction-wrap {
-  flex: 1 1 12rem;
   min-width: 0;
-  display: block;
 }
 
 .openvla-instruction-combo {
@@ -1691,6 +1758,13 @@ body {
   font-size: 0.72rem;
 }
 
+.openvla-phase-pose-files-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0 0 0.55rem;
+}
+
 .openvla-phase-hand-row {
   display: flex;
   align-items: center;
@@ -2566,11 +2640,6 @@ body.panel-col-split-dragging * {
   font-size: 0.8rem;
 }
 
-.planner-lerobot-gap-meta {
-  margin: 0.35rem 0 0;
-  font-size: 0.75rem;
-}
-
 .planner-lerobot-gap-metrics {
   margin: 0.5rem 0 0;
 }
@@ -2784,6 +2853,20 @@ body.panel-col-split-dragging * {
   font-size: 0.72rem;
 }
 
+.planner-task-profile-group .openvla-phase-profiles-row {
+  margin-bottom: 0.2rem;
+}
+
+.planner-task-profile-tags-block {
+  margin-top: 0.55rem;
+  padding-top: 0.55rem;
+  margin-bottom: 0.35rem;
+}
+
+.planner-task-profile-group > .planner-task-rules-list {
+  margin-top: 0.75rem;
+}
+
 .planner-task-rules-list {
   list-style: none;
   margin: 0 0 0.55rem;
@@ -2818,6 +2901,26 @@ body.panel-col-split-dragging * {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
+}
+
+.planner-task-cond-row {
+  list-style: none;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 8px;
+  padding: 0.45rem 0.5rem;
+  background: rgba(8, 10, 14, 0.35);
+}
+
+.planner-task-cond-list {
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.planner-task-cond-empty {
+  list-style: none;
 }
 
 .planner-task-rule-section {
@@ -3468,17 +3571,6 @@ body.panel-col-split-dragging * {
   justify-content: space-between;
   gap: 0.5rem;
   padding: 0 0.35rem;
-}
-
-.lerobot-tag-map-match-badge {
-  flex: 0 0 auto;
-  font-size: 0.65rem;
-  font-weight: 600;
-  color: #9ec8ff;
-  padding: 0.12rem 0.4rem;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, #7eb8ff 45%, var(--border));
-  background: color-mix(in srgb, #7eb8ff 12%, transparent);
 }
 
 .lerobot-tag-map-item--yolo-match-1 {

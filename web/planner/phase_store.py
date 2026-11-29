@@ -26,7 +26,18 @@ class PhaseStore:
 
     @staticmethod
     def _empty_profile() -> ProfileBucket:
-        return {"phases": [], "tags": [], "hand_pose_file": ""}
+        return {"phases": [], "tags": [], "body_pose_file": "", "hand_pose_file": ""}
+
+    @staticmethod
+    def _infer_body_pose_file(phases: list[dict[str, Any]]) -> str:
+        counts: dict[str, int] = {}
+        for row in phases:
+            pose_file = str(row.get("pose_file") or "").strip()
+            if pose_file:
+                counts[pose_file] = counts.get(pose_file, 0) + 1
+        if not counts:
+            return ""
+        return max(counts, key=counts.get)
 
     @staticmethod
     def _clean_hand_pose_file(value: Any) -> str:
@@ -111,15 +122,27 @@ class PhaseStore:
     @classmethod
     def _normalize_profile_bucket(cls, value: Any) -> ProfileBucket:
         if isinstance(value, list):
-            return {"phases": cls._clean_phase_rows(value), "tags": [], "hand_pose_file": ""}
+            cleaned = cls._clean_phase_rows(value)
+            body = cls._infer_body_pose_file(cleaned)
+            return {
+                "phases": cleaned,
+                "tags": [],
+                "body_pose_file": body,
+                "hand_pose_file": "",
+            }
         if not isinstance(value, dict):
             return cls._empty_profile()
         phases = value.get("phases")
         if not isinstance(phases, list):
             return cls._empty_profile()
+        cleaned_phases = cls._clean_phase_rows(phases)
+        body_pose_file = cls._clean_hand_pose_file(value.get("body_pose_file"))
+        if not body_pose_file:
+            body_pose_file = cls._infer_body_pose_file(cleaned_phases)
         return {
-            "phases": cls._clean_phase_rows(phases),
+            "phases": cleaned_phases,
             "tags": cls._clean_tags(value.get("tags")),
+            "body_pose_file": body_pose_file,
             "hand_pose_file": cls._clean_hand_pose_file(value.get("hand_pose_file")),
         }
 
@@ -194,6 +217,9 @@ class PhaseStore:
             entry: dict[str, Any] = {"phases": phases_out}
             if normalized["tags"]:
                 entry["tags"] = list(normalized["tags"])
+            body_pose_file = str(normalized.get("body_pose_file") or "")
+            if body_pose_file:
+                entry["body_pose_file"] = body_pose_file
             hand_pose_file = str(normalized.get("hand_pose_file") or "")
             if hand_pose_file:
                 entry["hand_pose_file"] = hand_pose_file
@@ -219,10 +245,19 @@ class PhaseStore:
             name: {
                 "phases": list(bucket["phases"]),
                 "tags": list(bucket["tags"]),
+                "body_pose_file": str(bucket.get("body_pose_file") or ""),
                 "hand_pose_file": str(bucket.get("hand_pose_file") or ""),
             }
             for name, bucket in profiles.items()
         }
+
+    def body_pose_file_for(self, profile_name: str) -> str:
+        name = str(profile_name or "").strip()
+        active, profiles = self._normalize_document(self._read_raw())
+        bucket = profiles.get(name) if name else None
+        if bucket is None:
+            bucket = profiles.get(active) or self._empty_profile()
+        return str(bucket.get("body_pose_file") or "")
 
     def hand_pose_file_for(self, profile_name: str) -> str:
         name = str(profile_name or "").strip()

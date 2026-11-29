@@ -85,15 +85,7 @@ export function resetPlannerLerobotGapTrends() {
   gapContextKey = "";
 }
 
-export function clearPlannerLerobotLiveGap({ message = "—" } = {}) {
-  const wrap = document.getElementById("planner-lerobot-gap-wrap");
-  const meta = document.getElementById("planner-lerobot-gap-meta");
-  if (wrap instanceof HTMLElement) wrap.hidden = true;
-  if (meta instanceof HTMLElement) {
-    meta.hidden = false;
-    meta.textContent = message;
-    meta.classList.remove("err");
-  }
+export function clearPlannerLerobotLiveGap() {
   for (const [part] of OPENVLA_PHASE_ERR_PARTS) {
     const el = document.getElementById(gapErrId(part));
     if (el) {
@@ -104,11 +96,6 @@ export function clearPlannerLerobotLiveGap({ message = "—" } = {}) {
 }
 
 function renderGapMetrics(partErrors, publishTick) {
-  const wrap = document.getElementById("planner-lerobot-gap-wrap");
-  const meta = document.getElementById("planner-lerobot-gap-meta");
-  if (wrap instanceof HTMLElement) wrap.hidden = false;
-  if (meta instanceof HTMLElement) meta.hidden = true;
-
   for (const [part, key] of OPENVLA_PHASE_ERR_PARTS) {
     const el = document.getElementById(gapErrId(part));
     const raw = partErrors?.[key];
@@ -133,11 +120,7 @@ export async function refreshPlannerLerobotLiveGap(openvla, { running }) {
     resetPlannerLerobotGapTrends();
   }
   if (!shouldRefreshGap(openvla, { running })) {
-    clearPlannerLerobotLiveGap({
-      message: running
-        ? "OpenVLA 추론 결과가 없습니다"
-        : "LeRobot 정책이 실행 중이 아닙니다",
-    });
+    clearPlannerLerobotLiveGap();
     return;
   }
   if (gapInFlight) return;
@@ -148,22 +131,16 @@ export async function refreshPlannerLerobotLiveGap(openvla, { running }) {
       inferred_joints_by_part: openvla.inferred_joints_by_part || {},
     });
     if (!data?.available) {
-      clearPlannerLerobotLiveGap({
-        message: data?.error
-          ? String(data.error)
-          : "LeRobot 목표 데이터 대기 중…",
-      });
+      clearPlannerLerobotLiveGap();
       return;
     }
     if (!data?.ok) {
-      clearPlannerLerobotLiveGap({ message: data?.error || "오차 계산 실패" });
+      clearPlannerLerobotLiveGap();
       return;
     }
     renderGapMetrics(data.part_errors || {}, data.publish_tick);
   } catch (err) {
-    clearPlannerLerobotLiveGap({
-      message: err?.message ? String(err.message) : "오차 조회 실패",
-    });
+    clearPlannerLerobotLiveGap();
   } finally {
     gapInFlight = false;
   }

@@ -10,9 +10,16 @@ import {
   logTaskPolicyMatch,
 } from "./planner_task_log.js";
 import {
+  clearRuntimeTaskProfileForTask,
   getEffectivePlannerRules,
+  getRuntimeTaskProfile,
+  initPlannerTaskRulesCache,
+  pickTaskProfileFromYolo,
   policyDisplayName,
+  setRuntimeTaskProfileForTask,
+  taskProfileDisplayName,
 } from "./planner_task_settings.js";
+import { executeTaskRuleActions, ruleHasRunnableActions } from "./planner_task_actions.js";
 import { formatOpenvlaResultPhaseText, openvlaHasResultPhase } from "./openvla_phase_display.js";
 
 const CHUNK_WAIT_MS = 20000;
@@ -245,9 +252,18 @@ async function runPlannerTaskLoop() {
   taskRun = { active: true, abort, cycle: 0 };
   deps.setTaskUiRunning?.(true);
 
+  await initPlannerTaskRulesCache();
+
   const instruction = deps.openvlaInstructionValue?.() || "";
   const phaseProfile = deps.getOpenvlaInferenceProfileName?.() || "";
   let liveBody = await fetchLive();
+  const yoloActiveTags = Array.isArray(liveBody?.yolo?.active_tags)
+    ? liveBody.yolo.active_tags
+    : [];
+  const pickedProfile = pickTaskProfileFromYolo(yoloActiveTags);
+  if (pickedProfile?.id) {
+    setRuntimeTaskProfileForTask(pickedProfile.id);
+  }
 
   let completedCycles = 0;
   let stopReason = "";
@@ -256,6 +272,7 @@ async function runPlannerTaskLoop() {
       instruction,
       yolo: liveBody?.yolo,
       phaseProfile,
+      taskProfile: taskProfileDisplayName(getRuntimeTaskProfile()),
     });
 
     while (taskRun.cycle < MAX_TASK_CYCLES) {
@@ -285,20 +302,49 @@ async function runPlannerTaskLoop() {
         yolo: liveBody?.yolo,
         ruleCount: rules.length,
       });
-      const policyId = match?.policyId ? String(match.policyId) : "";
-      if (!policyId) {
-        stopReason = "Policy 매칭 없음";
+      if (!match?.rule) {
+        stopReason = "Trigger 없음";
         deps.renderPlannerPanel?.();
         break;
       }
 
+      let policyId = match?.policyId ? String(match.policyId) : "";
+      if (ruleHasRunnableActions(match.rule)) {
+        appendPlannerTaskStage("2b. 동작", "Trigger 실행 단계");
+        const exec = await executeTaskRuleActions(match.rule, {
+          apiPost: deps.apiPost,
+          signal: abort.signal,
+          currentPolicyId: policyId,
+          ensurePolicy: async (nextId, current, sig) => {
+            if (sig?.aborted) throw new DOMException("aborted", "AbortError");
+            await deps.lerobotPolicyStop({ silent: true });
+            const started = await deps.lerobotPolicyPlay(nextId, { silent: true });
+            return started ? String(nextId) : current || "";
+          },
+        });
+        if (!exec.ok) {
+          stopReason = "Trigger 동작 실패";
+          break;
+        }
+        policyId = String(exec.policyId || policyId || "");
+      }
+
+      if (!policyId) {
+        appendPlannerTaskLog("LeRobot Policy 단계 없음 — 다음 사이클", { level: "ok" });
+        deps.renderPlannerPanel?.();
+        continue;
+      }
+
       const policyLabel = policyDisplayName(policyId);
-      await deps.lerobotPolicyStop({ silent: true });
-      appendPlannerTaskStage(
-        "3. LeRobot",
-        `정책 시작: ${policyLabel}${policyLabel !== policyId ? ` (${policyId})` : ""}`
-      );
-      const started = await deps.lerobotPolicyPlay(policyId, { silent: true });
+      const status = await deps.api("/api/lerobot/policies/status");
+      if (!status?.running) {
+        await deps.lerobotPolicyStop({ silent: true });
+        appendPlannerTaskStage(
+          "3. LeRobot",
+          `정책 시작: ${policyLabel}${policyLabel !== policyId ? ` (${policyId})` : ""}`
+        );
+      }
+      const started = status?.running || (await deps.lerobotPolicyPlay(policyId, { silent: true }));
       if (!started) {
         stopReason = "LeRobot 시작 실패";
         appendPlannerTaskStage("3. LeRobot", "정책 프로세스 기동 실패", { level: "err" });
@@ -363,6 +409,7 @@ async function runPlannerTaskLoop() {
       /* ignore */
     }
   } finally {
+    clearRuntimeTaskProfileForTask();
     const cycles = completedCycles;
     taskRun = { active: false, abort: null, cycle: 0 };
     deps.setTaskUiRunning?.(false);

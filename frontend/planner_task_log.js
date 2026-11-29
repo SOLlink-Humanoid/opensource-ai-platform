@@ -6,6 +6,7 @@ import {
   getEffectivePlannerRules,
   policyDisplayName,
 } from "./planner_task_settings.js";
+import { describeTriggerBrief } from "./planner_task_triggers.js";
 
 let lines = [];
 
@@ -59,7 +60,7 @@ export function formatYoloSummary(yolo) {
   return parts.length ? parts.join(", ") : "탐지된 객체 없음";
 }
 
-export function beginPlannerTaskLog({ instruction, yolo, phaseProfile }) {
+export function beginPlannerTaskLog({ instruction, yolo, phaseProfile, taskProfile }) {
   refreshPlannerTaskLog();
   appendPlannerTaskLog("Task 시작");
   if (instruction) {
@@ -69,6 +70,10 @@ export function beginPlannerTaskLog({ instruction, yolo, phaseProfile }) {
   if (profile) {
     appendPlannerTaskLog(`OpenVLA Phase 프로필: ${profile}`);
   }
+  const taskProf = String(taskProfile || "").trim();
+  if (taskProf) {
+    appendPlannerTaskLog(`Task 프로필: ${taskProf}`);
+  }
   appendPlannerTaskLog(`YOLO: ${formatYoloSummary(yolo)}`);
   appendPlannerTaskStage(
     "준비",
@@ -77,27 +82,7 @@ export function beginPlannerTaskLog({ instruction, yolo, phaseProfile }) {
 }
 
 export function describeTaskRuleBrief(rule, phaseRows = []) {
-  if (!rule) return "—";
-  const bits = [];
-  const profile = String(rule.openvla_profile || "").trim();
-  bits.push(profile ? `OpenVLA 프로필=${profile}` : "OpenVLA 프로필=무관");
-  const phaseId = String(rule.openvla_phase_id || "").trim();
-  if (phaseId) {
-    const row = (phaseRows || []).find((r) => String(r.id) === phaseId);
-    const label = row
-      ? `P${row.number}${row.description ? ` ${row.description}` : ""}`
-      : phaseId.slice(0, 8);
-    bits.push(`Phase=${label}`);
-  } else {
-    bits.push("Phase=무관");
-  }
-  const yolo = String(rule.yolo_label || "").trim();
-  const min = rule.yolo_min_count ?? 1;
-  if (yolo) bits.push(`YOLO ${yolo}≥${min}`);
-  else bits.push("YOLO=무관");
-  const policy = String(rule.policy_id || "").trim();
-  if (policy) bits.push(`→ Policy ${policyDisplayName(policy)}`);
-  return bits.join(" · ");
+  return describeTriggerBrief(rule, phaseRows);
 }
 
 export function logTaskPolicyMatch({ match, phaseRows, yolo, ruleCount }) {
@@ -106,16 +91,16 @@ export function logTaskPolicyMatch({ match, phaseRows, yolo, ruleCount }) {
     appendPlannerTaskLog("Task 설정에 규칙 없음", { level: "err" });
     return;
   }
-  appendPlannerTaskLog(`등록된 조건 ${ruleCount}개 — 위에서부터 순서대로 검사`);
-  if (match?.policyId) {
+  appendPlannerTaskLog(`등록된 Trigger ${ruleCount}개 — 위에서부터 순서대로 검사`);
+  if (match?.rule) {
     const rule = match.rule;
     appendPlannerTaskStage(
-      "2. 조건 매칭",
-      `조건 #${match.index + 1} 일치 — ${describeTaskRuleBrief(rule, phaseRows)}`,
+      "2. Trigger",
+      `Trigger ${match.index + 1} 발동 — ${describeTaskRuleBrief(rule, phaseRows)}`,
       { level: "ok" }
     );
   } else {
-    appendPlannerTaskLog("모든 조건 불일치 — LeRobot Policy 없음", { level: "err" });
+    appendPlannerTaskLog("어떤 Trigger도 발동하지 않음", { level: "err" });
   }
 }
 

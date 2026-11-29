@@ -431,20 +431,29 @@ function bindYoloTargetBoard() {
 const OPENVLA_MAX_PROFILE_TAGS = 5;
 const OPENVLA_INFERENCE_PROFILE_KEY = "oap-openvla-inference-profile";
 const OPENVLA_INFERENCE_AUTO_TAG_KEY = "oap-openvla-inference-auto-tag";
+const OPENVLA_INFERENCE_AUTO_SECTION_KEY = "oap-openvla-inference-auto-section";
 const OPENVLA_SECTION_KEY = "oap-openvla-section";
 
 let openvlaPhases = [];
-/** @type {Record<string, { phases: { id: string, description: string, pose_name: string, pose_file: string }[], tags: string[], hand_pose_file: string }>} */
+/** @type {Record<string, { phases: { id: string, description: string, pose_name: string, pose_file: string }[], tags: string[], body_pose_file: string, hand_pose_file: string }>} */
 let openvlaPhaseProfiles = {};
 let openvlaActivePhaseProfile = "기본";
 let openvlaInferenceProfile = "";
 let openvlaInferenceAutoTag = true;
+let openvlaInferenceAutoSection = true;
 let openvlaSectionIds = [];
 let openvlaSection = "";
 let openvlaServerSection = "";
 let openvlaSectionSyncPending = false;
+/** @type {Record<string, string[]>} */
+let openvlaAdapterTagMappings = {};
+let openvlaAdapterTagMaxTags = OPENVLA_MAX_PROFILE_TAGS;
+let openvlaAdapterTagModelVersion = "";
+/** @type {string[]} */
+let openvlaAdapterTagIds = [];
 /** @type {string[]} */
 let openvlaProfileTags = [];
+let openvlaProfileBodyPoseFile = "";
 let openvlaProfileHandPoseFile = "";
 /** @type {{ id: string, name: string }[]} */
 let openvlaHandPoseFiles = [];
@@ -717,7 +726,44 @@ function sortOpenvlaPhasesByNumber() {
 }
 
 function emptyOpenvlaProfileBucket() {
-  return { phases: [], tags: [], hand_pose_file: "" };
+  return { phases: [], tags: [], body_pose_file: "", hand_pose_file: "" };
+}
+
+function inferBodyPoseFileFromPhases(phases) {
+  const flat = flattenOpenvlaPhaseRows(cloneOpenvlaPhaseRows(phases));
+  const counts = new Map();
+  for (const row of flat) {
+    const file = String(row.pose_file || "").trim();
+    if (!file) continue;
+    counts.set(file, (counts.get(file) || 0) + 1);
+  }
+  if (!counts.size) return "";
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+}
+
+function applyBodyPoseFileToPhases(phases, file) {
+  const token = String(file || "");
+  for (const main of phases || []) {
+    main.pose_file = token;
+    for (const wp of main.waypoints || []) {
+      wp.pose_file = token;
+    }
+  }
+}
+
+function clearInvalidOpenvlaPoseNames(file) {
+  const poses = file ? openvlaPosesInFile(file) : [];
+  const valid = new Set(poses.map((p) => p.name));
+  for (const main of openvlaPhases) {
+    if (main.pose_name && file && !valid.has(main.pose_name)) {
+      main.pose_name = "";
+    }
+    for (const wp of main.waypoints || []) {
+      if (wp.pose_name && file && !valid.has(wp.pose_name)) {
+        wp.pose_name = "";
+      }
+    }
+  }
 }
 
 function normalizeOpenvlaTags(tags) {
@@ -735,14 +781,22 @@ function normalizeOpenvlaTags(tags) {
 
 function resolveOpenvlaProfileBucket(raw) {
   if (Array.isArray(raw)) {
-    return { phases: cloneOpenvlaPhaseRows(raw), tags: [], hand_pose_file: "" };
+    const phases = cloneOpenvlaPhaseRows(raw);
+    const body_pose_file = inferBodyPoseFileFromPhases(phases);
+    if (body_pose_file) applyBodyPoseFileToPhases(phases, body_pose_file);
+    return { phases, tags: [], body_pose_file, hand_pose_file: "" };
   }
   if (!raw || typeof raw !== "object") {
     return emptyOpenvlaProfileBucket();
   }
+  const phases = cloneOpenvlaPhaseRows(raw.phases);
+  let body_pose_file = String(raw.body_pose_file || "").trim();
+  if (!body_pose_file) body_pose_file = inferBodyPoseFileFromPhases(phases);
+  if (body_pose_file) applyBodyPoseFileToPhases(phases, body_pose_file);
   return {
-    phases: cloneOpenvlaPhaseRows(raw.phases),
+    phases,
     tags: normalizeOpenvlaTags(raw.tags),
+    body_pose_file,
     hand_pose_file: String(raw.hand_pose_file || ""),
   };
 }
@@ -752,6 +806,7 @@ function commitOpenvlaPhasesToActiveProfile() {
   openvlaPhaseProfiles[openvlaActivePhaseProfile] = {
     phases: cloneOpenvlaPhaseRows(openvlaPhases),
     tags: normalizeOpenvlaTags(openvlaProfileTags),
+    body_pose_file: String(openvlaProfileBodyPoseFile || ""),
     hand_pose_file: String(openvlaProfileHandPoseFile || ""),
   };
 }
@@ -762,6 +817,7 @@ function loadOpenvlaActiveProfileView() {
   );
   openvlaPhases = bucket.phases;
   openvlaProfileTags = bucket.tags;
+  openvlaProfileBodyPoseFile = bucket.body_pose_file || "";
   openvlaProfileHandPoseFile = bucket.hand_pose_file || "";
 }
 
@@ -772,6 +828,15 @@ function loadOpenvlaInferenceAutoTagPref() {
     return;
   }
   openvlaInferenceAutoTag = saved === "1" || saved === "true";
+}
+
+function loadOpenvlaInferenceAutoSectionPref() {
+  const saved = localStorage.getItem(OPENVLA_INFERENCE_AUTO_SECTION_KEY);
+  if (saved === null) {
+    openvlaInferenceAutoSection = true;
+    return;
+  }
+  openvlaInferenceAutoSection = saved === "1" || saved === "true";
 }
 
 function yoloActiveTagNamesForProfilePick() {
@@ -822,15 +887,57 @@ function resolveOpenvlaSectionForProfile(profileName, currentSection) {
   return match || currentSection;
 }
 
+function openvlaAdapterTagsFor(adapterId) {
+  const raw = openvlaAdapterTagMappings?.[adapterId];
+  return Array.isArray(raw) ? raw.map((t) => String(t)) : [];
+}
+
+function scoreOpenvlaAdapterTagsAgainstYolo(tags) {
+  return scoreLerobotPolicyTagsAgainstYolo(tags);
+}
+
+function pickOpenvlaSectionFromYoloAdapterTags() {
+  if (!openvlaSectionIds.length) return null;
+  const scores = new Map();
+  for (const id of openvlaSectionIds) {
+    scores.set(id, scoreOpenvlaAdapterTagsAgainstYolo(openvlaAdapterTagsFor(id)));
+  }
+  if (!scores.size) return null;
+  let bestScore = -Infinity;
+  for (const score of scores.values()) {
+    if (score > bestScore) bestScore = score;
+  }
+  if (!Number.isFinite(bestScore)) return null;
+  const minScore = Math.min(...scores.values());
+  if (bestScore === minScore) return null;
+  const winners = [];
+  for (const [id, score] of scores) {
+    if (score === bestScore) winners.push(id);
+  }
+  if (winners.length !== 1) return null;
+  return winners[0];
+}
+
 function syncOpenvlaSectionWithInferenceProfile() {
+  if (!openvlaInferenceAutoSection) return;
   if (!openvlaSectionIds.length) return;
-  ensureOpenvlaInferenceProfile();
-  const profile = getOpenvlaInferenceProfileName() || openvlaActivePhaseProfile;
-  const next = resolveOpenvlaSectionForProfile(profile, openvlaSection);
+  let next = pickOpenvlaSectionFromYoloAdapterTags();
+  if (!next) {
+    ensureOpenvlaInferenceProfile();
+    const profile = getOpenvlaInferenceProfileName() || openvlaActivePhaseProfile;
+    next = resolveOpenvlaSectionForProfile(profile, openvlaSection);
+  }
   if (!next || next === openvlaSection) return;
   openvlaSection = next;
   renderOpenvlaSectionSelect();
   void applyOpenvlaSection(next);
+}
+
+function applyOpenvlaAutoSectionFromYoloIfNeeded() {
+  if (!openvlaInferenceAutoSection) return false;
+  const prev = openvlaSection;
+  syncOpenvlaSectionWithInferenceProfile();
+  return openvlaSection !== prev;
 }
 
 function pickOpenvlaInferenceProfileFromYolo() {
@@ -878,6 +985,9 @@ function syncOpenvlaInferenceProfileUi() {
 function onOpenvlaInferenceProfileSourceChanged() {
   ensureOpenvlaInferenceProfile();
   renderOpenvlaInferenceProfileSelect();
+  if (openvlaInferenceAutoSection) {
+    syncOpenvlaSectionWithInferenceProfile();
+  }
   touchPlannerPanel();
   void refreshOpenvlaInferenceMetrics();
 }
@@ -1021,16 +1131,31 @@ function openvlaSectionValue() {
   return openvlaSection;
 }
 
+function syncOpenvlaSectionUi() {
+  const checkbox = document.getElementById("openvla-inference-auto-section");
+  const select = document.getElementById("openvla-section");
+  if (checkbox instanceof HTMLInputElement) {
+    checkbox.checked = openvlaInferenceAutoSection;
+  }
+  if (select instanceof HTMLSelectElement) {
+    select.disabled =
+      openvlaInferenceAutoSection ||
+      !openvlaEngineReady ||
+      openvlaBusy ||
+      !openvlaSectionIds.length;
+  }
+}
+
 function renderOpenvlaSectionSelect() {
-  const field = document.getElementById("openvla-section-field");
+  const block = document.getElementById("openvla-section-block");
   const select = document.getElementById("openvla-section");
   if (!(select instanceof HTMLSelectElement)) return;
   if (!openvlaSectionIds.length) {
-    if (field instanceof HTMLElement) field.hidden = true;
+    if (block instanceof HTMLElement) block.hidden = true;
     select.innerHTML = "";
     return;
   }
-  if (field instanceof HTMLElement) field.hidden = false;
+  if (block instanceof HTMLElement) block.hidden = false;
   const preferred = openvlaSection || localStorage.getItem(OPENVLA_SECTION_KEY) || "";
   const selected = openvlaSectionIds.includes(preferred)
     ? preferred
@@ -1044,6 +1169,7 @@ function renderOpenvlaSectionSelect() {
     opt.selected = id === selected;
     select.appendChild(opt);
   }
+  syncOpenvlaSectionUi();
 }
 
 async function applyOpenvlaSection(section) {
@@ -1076,7 +1202,31 @@ function bindOpenvlaSectionSelect() {
   if (!(select instanceof HTMLSelectElement) || select.dataset.bound === "1") return;
   select.dataset.bound = "1";
   select.addEventListener("change", () => {
+    if (openvlaInferenceAutoSection) {
+      select.value = openvlaSection;
+      return;
+    }
     void applyOpenvlaSection(select.value);
+  });
+}
+
+function bindOpenvlaInferenceAutoSection() {
+  const checkbox = document.getElementById("openvla-inference-auto-section");
+  if (!checkbox || checkbox.dataset.bound === "1") return;
+  checkbox.dataset.bound = "1";
+  loadOpenvlaInferenceAutoSectionPref();
+  syncOpenvlaSectionUi();
+  checkbox.addEventListener("change", () => {
+    openvlaInferenceAutoSection = checkbox.checked;
+    localStorage.setItem(
+      OPENVLA_INFERENCE_AUTO_SECTION_KEY,
+      openvlaInferenceAutoSection ? "1" : "0"
+    );
+    syncOpenvlaSectionUi();
+    if (openvlaInferenceAutoSection) {
+      syncOpenvlaSectionWithInferenceProfile();
+    }
+    touchPlannerPanel();
   });
 }
 
@@ -1096,14 +1246,307 @@ async function loadOpenvlaSections() {
       openvlaSection = openvlaSectionIds.includes(saved) ? saved : first;
     }
     renderOpenvlaSectionSelect();
-    syncOpenvlaSectionWithInferenceProfile();
+    if (openvlaInferenceAutoSection) {
+      syncOpenvlaSectionWithInferenceProfile();
+    }
     touchPlannerPanel();
     if (openvlaSection && openvlaSection !== openvlaServerSection) {
       await applyOpenvlaSection(openvlaSection);
     }
+    void loadOpenvlaAdapterTagMappings();
   } catch (err) {
     console.warn("openvla sections", err);
   }
+}
+
+function openvlaAdapterTagMapEl(id) {
+  return document.getElementById(id);
+}
+
+function openvlaAdapterTagMapSetError(message) {
+  const el = openvlaAdapterTagMapEl("openvla-adapter-tag-map-error");
+  if (!el) return;
+  const text = String(message || "").trim();
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+function openvlaAdapterTagMapSyncModelLine() {
+  const el = openvlaAdapterTagMapEl("openvla-adapter-tag-model");
+  if (!el) return;
+  const version = String(openvlaAdapterTagModelVersion || "").trim();
+  if (version && openvlaAdapterTagIds.length) {
+    el.textContent = `최신 모델 ${version} · 어댑터 ${openvlaAdapterTagIds.length}개`;
+    el.hidden = false;
+  } else if (version) {
+    el.textContent = `최신 모델 ${version} (Section 어댑터 없음)`;
+    el.hidden = false;
+  } else {
+    el.textContent = "";
+    el.hidden = true;
+  }
+}
+
+function openvlaAdapterIdsAtBestYoloScore() {
+  const scores = new Map();
+  for (const id of openvlaAdapterTagIds) {
+    scores.set(id, scoreOpenvlaAdapterTagsAgainstYolo(openvlaAdapterTagsFor(id)));
+  }
+  if (!scores.size) return { bestIds: new Set(), bestScore: null };
+  let bestScore = -Infinity;
+  for (const score of scores.values()) {
+    if (score > bestScore) bestScore = score;
+  }
+  if (!Number.isFinite(bestScore)) {
+    return { bestIds: new Set(), bestScore: null };
+  }
+  const minScore = Math.min(...scores.values());
+  if (bestScore === minScore) {
+    return { bestIds: new Set(), bestScore };
+  }
+  const bestIds = new Set();
+  for (const [id, score] of scores) {
+    if (score === bestScore) bestIds.add(id);
+  }
+  return { bestIds, bestScore };
+}
+
+function openvlaAdapterTagMapRender({ force = false } = {}) {
+  const list = openvlaAdapterTagMapEl("openvla-adapter-tag-map-list");
+  if (!list) return;
+  if (
+    !force &&
+    list.contains(document.activeElement) &&
+    document.activeElement instanceof HTMLInputElement &&
+    document.activeElement.classList.contains("openvla-adapter-tag-input")
+  ) {
+    return;
+  }
+  list.innerHTML = "";
+  openvlaAdapterTagMapSyncModelLine();
+  const maxTags = Number(openvlaAdapterTagMaxTags) || OPENVLA_MAX_PROFILE_TAGS;
+  if (!openvlaAdapterTagIds.length) {
+    const li = document.createElement("li");
+    li.className = "lerobot-policy-empty";
+    li.textContent = openvlaAdapterTagModelVersion
+      ? "이 모델에 연결할 Section 어댑터가 없습니다."
+      : "OpenVLA 모델을 찾을 수 없습니다.";
+    list.appendChild(li);
+    return;
+  }
+  const activeSet = lerobotPolicyTagYoloActiveSet();
+  const inactiveSet = lerobotPolicyTagYoloInactiveSet();
+  const { bestIds, bestScore } = openvlaAdapterIdsAtBestYoloScore();
+  for (const adapterId of openvlaAdapterTagIds) {
+    const tags = openvlaAdapterTagsFor(adapterId);
+    const yoloScore = scoreOpenvlaAdapterTagsAgainstYolo(tags);
+    const li = document.createElement("li");
+    li.className = "lerobot-tag-map-item";
+    li.dataset.adapterId = adapterId;
+    if (bestIds.has(adapterId)) {
+      const level = Math.min(4, Math.max(1, Math.abs(bestScore)));
+      li.classList.add(`lerobot-tag-map-item--yolo-match-${level}`);
+    } else if (yoloScore !== 0) {
+      const level = Math.min(4, Math.max(1, Math.abs(yoloScore)));
+      li.classList.add(`lerobot-tag-map-item--yolo-match-${level}`);
+    }
+    const head = document.createElement("div");
+    head.className = "lerobot-tag-map-item-head";
+    const title = document.createElement("p");
+    title.className = "lerobot-policy-name";
+    title.textContent = `Section ${adapterId}`;
+    head.appendChild(title);
+    li.appendChild(head);
+    const block = document.createElement("div");
+    block.className = "lerobot-tag-map-tags-block openvla-phase-tags-block";
+    const row = document.createElement("div");
+    row.className = "openvla-phase-tags-row";
+    const label = document.createElement("span");
+    label.className = "openvla-phase-tags-label";
+    label.textContent = "태그";
+    const wrap = document.createElement("div");
+    wrap.className = "openvla-phase-tags";
+    wrap.dataset.adapterId = adapterId;
+    if (!tags.length) {
+      const empty = document.createElement("p");
+      empty.className = "openvla-phase-tags-empty";
+      empty.textContent = "태그 없음";
+      wrap.appendChild(empty);
+    } else {
+      for (const text of tags) {
+        const chip = document.createElement("span");
+        chip.className = "openvla-phase-tag";
+        const lower = String(text).trim().toLowerCase();
+        if (lower && activeSet.has(lower)) {
+          chip.classList.add("openvla-phase-tag--yolo-live");
+        } else if (lower && inactiveSet.has(lower)) {
+          chip.classList.add("openvla-phase-tag--yolo-inactive");
+        }
+        const chipLabel = document.createElement("span");
+        chipLabel.className = "openvla-phase-tag-label";
+        chipLabel.textContent = text;
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "openvla-phase-tag-remove";
+        removeBtn.dataset.tag = text;
+        removeBtn.dataset.adapterId = adapterId;
+        removeBtn.setAttribute("aria-label", `태그 ${text} 삭제`);
+        removeBtn.textContent = "×";
+        chip.appendChild(chipLabel);
+        chip.appendChild(removeBtn);
+        wrap.appendChild(chip);
+      }
+    }
+    row.appendChild(label);
+    row.appendChild(wrap);
+    block.appendChild(row);
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "openvla-phase-tag-input openvla-adapter-tag-input";
+    input.dataset.adapterId = adapterId;
+    input.maxLength = 48;
+    input.spellcheck = false;
+    const full = tags.length >= maxTags;
+    input.disabled = full;
+    input.placeholder = full
+      ? `태그는 최대 ${maxTags}개까지 추가할 수 있습니다`
+      : `태그 입력 후 Enter (최대 ${maxTags}개)`;
+    input.setAttribute("aria-label", `Section ${adapterId} 태그 입력`);
+    block.appendChild(input);
+    li.appendChild(block);
+    list.appendChild(li);
+  }
+}
+
+function openvlaAdapterTagMapRefreshYoloHighlights() {
+  const pane = openvlaAdapterTagMapEl("openvla-pane-adapter");
+  if (!(pane instanceof HTMLElement) || pane.hidden) return;
+  openvlaAdapterTagMapRender();
+}
+
+async function loadOpenvlaAdapterTagMappings() {
+  try {
+    const data = await api("/api/openvla/adapter-tag-mappings");
+    openvlaAdapterTagMappings = data.tags_by_adapter || {};
+    openvlaAdapterTagModelVersion = String(data.latest_version || "");
+    openvlaAdapterTagIds = Array.isArray(data.adapters)
+      ? data.adapters.map((id) => String(id))
+      : [];
+    if (Number.isFinite(Number(data.max_tags))) {
+      openvlaAdapterTagMaxTags = Number(data.max_tags);
+    }
+    openvlaAdapterTagMapSetError("");
+    openvlaAdapterTagMapRender();
+    if (openvlaInferenceAutoSection) {
+      syncOpenvlaSectionWithInferenceProfile();
+    }
+    touchPlannerPanel();
+  } catch (err) {
+    console.warn("openvla adapter tags", err);
+    openvlaAdapterTagMapSetError(err.message || String(err));
+    openvlaAdapterTagMapRender();
+  }
+}
+
+async function openvlaAdapterTagMapSave(adapterId, tags, previousSnapshot) {
+  const prev = Array.isArray(previousSnapshot)
+    ? previousSnapshot
+    : [...openvlaAdapterTagsFor(adapterId)];
+  try {
+    const data = await api("/api/openvla/adapter-tag-mappings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ adapter: adapterId, tags }),
+    });
+    openvlaAdapterTagMappings = data.tags_by_adapter || {};
+    openvlaAdapterTagModelVersion = String(data.latest_version || openvlaAdapterTagModelVersion);
+    openvlaAdapterTagIds = Array.isArray(data.adapters)
+      ? data.adapters.map((id) => String(id))
+      : openvlaAdapterTagIds;
+    if (Number.isFinite(Number(data.max_tags))) {
+      openvlaAdapterTagMaxTags = Number(data.max_tags);
+    }
+    openvlaAdapterTagMapSetError("");
+    openvlaAdapterTagMapRender({ force: true });
+    if (openvlaInferenceAutoSection) {
+      syncOpenvlaSectionWithInferenceProfile();
+    }
+    touchPlannerPanel();
+  } catch (err) {
+    openvlaAdapterTagMappings = {
+      ...openvlaAdapterTagMappings,
+      [adapterId]: prev,
+    };
+    openvlaAdapterTagMapSetError(err.message || String(err));
+    openvlaAdapterTagMapRender({ force: true });
+  }
+}
+
+function openvlaAdapterTagMapAdd(adapterId, raw) {
+  const text = String(raw || "").trim();
+  if (!text) return;
+  const maxTags = Number(openvlaAdapterTagMaxTags) || OPENVLA_MAX_PROFILE_TAGS;
+  const tags = openvlaAdapterTagsFor(adapterId);
+  if (tags.length >= maxTags) {
+    openvlaAdapterTagMapSetError(`태그는 최대 ${maxTags}개까지 추가할 수 있습니다.`);
+    return;
+  }
+  if (tags.includes(text)) {
+    openvlaAdapterTagMapSetError(`이미 있는 태그: ${text}`);
+    return;
+  }
+  openvlaAdapterTagMapSetError("");
+  const previous = [...tags];
+  const next = [...tags, text];
+  openvlaAdapterTagMappings = {
+    ...openvlaAdapterTagMappings,
+    [adapterId]: next,
+  };
+  openvlaAdapterTagMapRender({ force: true });
+  void openvlaAdapterTagMapSave(adapterId, next, previous);
+}
+
+function openvlaAdapterTagMapRemove(adapterId, tag) {
+  const needle = String(tag || "").trim();
+  if (!needle) return;
+  const previous = openvlaAdapterTagsFor(adapterId);
+  const tags = previous.filter((t) => t !== needle);
+  openvlaAdapterTagMapSetError("");
+  openvlaAdapterTagMappings = {
+    ...openvlaAdapterTagMappings,
+    [adapterId]: tags,
+  };
+  openvlaAdapterTagMapRender({ force: true });
+  void openvlaAdapterTagMapSave(adapterId, tags, previous);
+}
+
+function bindOpenvlaAdapterTagMap() {
+  const list = openvlaAdapterTagMapEl("openvla-adapter-tag-map-list");
+  if (!list || list.dataset.bound === "1") return;
+  list.dataset.bound = "1";
+  list.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const btn = target.closest(".openvla-phase-tag-remove");
+    if (!btn) return;
+    event.preventDefault();
+    const adapterId = btn.dataset.adapterId;
+    const tag = btn.dataset.tag;
+    if (!adapterId || !tag) return;
+    openvlaAdapterTagMapRemove(adapterId, tag);
+  });
+  list.addEventListener("keydown", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    if (!target.classList.contains("openvla-adapter-tag-input")) return;
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const adapterId = target.dataset.adapterId;
+    if (!adapterId) return;
+    const value = target.value;
+    target.value = "";
+    openvlaAdapterTagMapAdd(adapterId, value);
+  });
 }
 
 function bindOpenvlaInferenceAutoTag() {
@@ -1143,6 +1586,7 @@ function applyOpenvlaPhaseDocument(res) {
     nextProfiles[key] = resolveOpenvlaProfileBucket({
       phases: Array.isArray(bucket?.phases) ? bucket.phases : [],
       tags: bucket?.tags,
+      body_pose_file: bucket?.body_pose_file,
       hand_pose_file: bucket?.hand_pose_file,
     });
   }
@@ -1182,6 +1626,7 @@ function buildOpenvlaPhaseSaveBody() {
         return phase;
       }),
       tags: [...profile.tags],
+      body_pose_file: profile.body_pose_file || "",
       hand_pose_file: profile.hand_pose_file || "",
     };
   }
@@ -1318,6 +1763,22 @@ function applyOpenvlaHandPoseFiles(res) {
     .filter((item) => item.id);
 }
 
+function renderOpenvlaPhaseBodySelect() {
+  const select = document.getElementById("openvla-phase-body-file");
+  if (!(select instanceof HTMLSelectElement)) return;
+  const namedFiles = openvlaNamedPoseFiles();
+  const selected = String(openvlaProfileBodyPoseFile || "");
+  fillPoseSelect(
+    select,
+    namedFiles.map((group) => ({
+      value: group.file,
+      label: poseFileLabel(group.file),
+    })),
+    selected,
+    "공통 자세 파일 선택…"
+  );
+}
+
 function renderOpenvlaPhaseHandSelect() {
   const select = document.getElementById("openvla-phase-hand-file");
   if (!(select instanceof HTMLSelectElement)) return;
@@ -1331,6 +1792,25 @@ function renderOpenvlaPhaseHandSelect() {
     selected,
     "핸드 자세 없음"
   );
+}
+
+function renderOpenvlaProfilePoseFileSelects() {
+  renderOpenvlaPhaseBodySelect();
+  renderOpenvlaPhaseHandSelect();
+}
+
+function bindOpenvlaPhaseBodySelect() {
+  const select = document.getElementById("openvla-phase-body-file");
+  if (!(select instanceof HTMLSelectElement) || select.dataset.bound === "1") return;
+  select.dataset.bound = "1";
+  select.addEventListener("change", () => {
+    openvlaProfileBodyPoseFile = select.value;
+    applyBodyPoseFileToPhases(openvlaPhases, openvlaProfileBodyPoseFile);
+    clearInvalidOpenvlaPoseNames(openvlaProfileBodyPoseFile);
+    commitOpenvlaPhasesToActiveProfile();
+    renderOpenvlaPhaseBoard();
+    queueSaveOpenvlaPhases();
+  });
 }
 
 function bindOpenvlaPhaseHandSelect() {
@@ -1350,7 +1830,7 @@ function renderOpenvlaPhaseTags() {
   const input = document.getElementById("openvla-phase-tag-input");
   if (!wrap) return;
   wrap.innerHTML = "";
-  renderOpenvlaPhaseHandSelect();
+  renderOpenvlaProfilePoseFileSelects();
   const tags = normalizeOpenvlaTags(openvlaProfileTags);
   if (!tags.length) {
     const empty = document.createElement("p");
@@ -1454,31 +1934,15 @@ function appendOpenvlaPhasePoseRow(
   const poseRow = document.createElement("div");
   poseRow.className = "openvla-phase-pose-row";
   const namedFiles = openvlaNamedPoseFiles();
-  const poseFile = namedFiles.length ? resolveOpenvlaPoseFile(row) : "";
-  if (poseFile && !row.pose_file) row.pose_file = poseFile;
+  const profileFile = String(openvlaProfileBodyPoseFile || "").trim();
+  const poseFile = profileFile || (namedFiles.length ? resolveOpenvlaPoseFile(row) : "");
+  if (poseFile) row.pose_file = poseFile;
   const poseOptions = namedFiles.length
     ? openvlaPosesInFile(poseFile)
     : openvlaPoseFiles.flatMap((group) => group.poses);
 
   const picks = document.createElement("div");
   picks.className = "openvla-phase-pose-picks";
-
-  if (namedFiles.length) {
-    const fileSelect = document.createElement("select");
-    fileSelect.className = "openvla-phase-pose openvla-phase-pose-file";
-    fileSelect.dataset.phaseId = phaseId;
-    fileSelect.setAttribute("aria-label", "pose 파일");
-    fillPoseSelect(
-      fileSelect,
-      namedFiles.map((group) => ({
-        value: group.file,
-        label: poseFileLabel(group.file),
-      })),
-      poseFile,
-      "파일 선택…"
-    );
-    picks.appendChild(fileSelect);
-  }
 
   const poseSelect = document.createElement("select");
   poseSelect.className = "openvla-phase-pose";
@@ -1517,6 +1981,7 @@ function appendOpenvlaPhasePoseRow(
 function renderOpenvlaPhaseBoard() {
   const board = document.getElementById("openvla-phase-board");
   if (!board) return;
+  renderOpenvlaPhaseBodySelect();
   reassignOpenvlaPhaseNumbersInOrder(openvlaPhases);
   board.innerHTML = "";
   if (!openvlaPhases.length) {
@@ -1748,7 +2213,7 @@ function bindOpenvlaPhaseBoard() {
       main.waypoints.push({
         id: newOpenvlaPhaseId(),
         pose_name: "",
-        pose_file: "",
+        pose_file: String(openvlaProfileBodyPoseFile || ""),
       });
       renderOpenvlaPhaseBoard();
       queueSaveOpenvlaPhases();
@@ -1780,20 +2245,12 @@ function bindOpenvlaPhaseBoard() {
     const hit = findOpenvlaBoardRow(target.dataset.phaseId);
     if (!hit) return;
     const row = hit.row;
-    if (target.classList.contains("openvla-phase-pose-file")) {
-      row.pose_file = target.value;
-      if (
-        row.pose_name &&
-        !openvlaPosesInFile(row.pose_file).some((pose) => pose.name === row.pose_name)
-      ) {
-        row.pose_name = "";
-      }
-      renderOpenvlaPhaseBoard();
-      queueSaveOpenvlaPhases();
-      return;
-    }
     if (target.classList.contains("openvla-phase-pose")) {
-      row.pose_file = target.dataset.poseFile || row.pose_file || "";
+      row.pose_file =
+        openvlaProfileBodyPoseFile ||
+        target.dataset.poseFile ||
+        row.pose_file ||
+        "";
       row.pose_name = target.value;
       if (hit.kind === "main") {
         const linkedId = openvlaPoseIdForName(target.value, row.pose_file);
@@ -1813,7 +2270,7 @@ document.getElementById("openvla-phase-add")?.addEventListener("click", () => {
     number: openvlaPhases.length + 1,
     description: "",
     pose_name: "",
-    pose_file: "",
+    pose_file: String(openvlaProfileBodyPoseFile || ""),
     waypoints: [],
   });
   reassignOpenvlaPhaseNumbersInOrder(openvlaPhases);
@@ -1973,6 +2430,7 @@ function setOpenvlaResultPhase(el, v, hasResult) {
 function setOpenvlaSidePane(paneId) {
   const panes = {
     inference: document.getElementById("openvla-pane-inference"),
+    adapter: document.getElementById("openvla-pane-adapter"),
     phases: document.getElementById("openvla-pane-phases"),
   };
   const tabs = document.querySelectorAll(".openvla-bookmark[data-openvla-pane]");
@@ -2099,10 +2557,7 @@ function syncOpenvlaInferenceGate(ov) {
   if (instructionInput instanceof HTMLInputElement) {
     instructionInput.disabled = !ready || openvlaBusy;
   }
-  const sectionSelect = document.getElementById("openvla-section");
-  if (sectionSelect instanceof HTMLSelectElement) {
-    sectionSelect.disabled = !ready || openvlaBusy || !openvlaSectionIds.length;
-  }
+  syncOpenvlaSectionUi();
   if (ready && openvlaSectionSyncPending && openvlaSection) {
     openvlaSectionSyncPending = false;
     void applyOpenvlaSection(openvlaSection);
@@ -2519,7 +2974,11 @@ function renderState(body) {
   if (openvlaInferenceAutoTag) {
     applyOpenvlaAutoProfileFromYoloIfNeeded();
   }
+  if (openvlaInferenceAutoSection) {
+    applyOpenvlaAutoSectionFromYoloIfNeeded();
+  }
   lerobotPolicyTagMapRefreshYoloHighlights();
+  openvlaAdapterTagMapRefreshYoloHighlights();
   const openvlaLive = body.openvla ?? {};
   if (!openvlaBusy) {
     syncOpenvlaInferenceGate(openvlaLive);
@@ -3087,14 +3546,17 @@ async function bootstrap() {
     bindOpenvlaSideBookmarks();
     loadOpenvlaInferenceAutoTagPref();
     bindOpenvlaInferenceAutoTag();
+    bindOpenvlaInferenceAutoSection();
     bindOpenvlaInferenceProfileSelect();
     bindOpenvlaPhaseProfileTabs();
     bindOpenvlaPhaseBoard();
     bindOpenvlaPhaseTags();
+    bindOpenvlaPhaseBodySelect();
     bindOpenvlaPhaseHandSelect();
     initPanelColSplitResizes();
     bindOpenvlaInstructionCombo();
     bindOpenvlaSectionSelect();
+    bindOpenvlaAdapterTagMap();
     loadOpenvlaSections();
     bindLinkedInstructionSync();
     bindOpenvlaMotionControls();
@@ -4232,12 +4694,6 @@ function lerobotPolicyTagMapRender({ force = false } = {}) {
     title.className = "lerobot-policy-name";
     title.textContent = policy.name || policyId;
     head.appendChild(title);
-    if (yoloScore !== 0) {
-      const badge = document.createElement("span");
-      badge.className = "lerobot-tag-map-match-badge";
-      badge.textContent = `YOLO 점수 ${yoloScore > 0 ? `+${yoloScore}` : yoloScore}`;
-      head.appendChild(badge);
-    }
     li.appendChild(head);
 
     const block = document.createElement("div");

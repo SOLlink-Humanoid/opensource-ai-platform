@@ -1,42 +1,135 @@
-[
-  {
-    "id": "rule-1795591626026-43b08fbeb0812",
-    "name": "pick and lift",
-    "openvla_profile": "small-box-horizon",
-    "openvla_phase_id": "",
-    "yolo_tag": "",
-    "yolo_label": "",
-    "yolo_min_count": 1,
-    "end_openvla_profile": "",
-    "end_openvla_phase_id": "",
-    "end_yolo_tag": "",
-    "end_yolo_label": "",
-    "end_yolo_min_count": 1,
-    "actions": [],
-    "policy_id": "",
-    "waist_mode": "",
-    "waist_partial_file": "",
-    "waist_pose_name": "",
-    "waist_speed": 0.05
-  },
-  {
-    "id": "rule-1795593763912-62916e44ae84c8",
-    "name": "turn",
-    "openvla_profile": "",
-    "openvla_phase_id": "",
-    "yolo_tag": "",
-    "yolo_label": "",
-    "yolo_min_count": 1,
-    "end_openvla_profile": "",
-    "end_openvla_phase_id": "",
-    "end_yolo_tag": "",
-    "end_yolo_label": "",
-    "end_yolo_min_count": 1,
-    "actions": [],
-    "policy_id": "",
-    "waist_mode": "",
-    "waist_partial_file": "",
-    "waist_pose_name": "",
-    "waist_speed": 0.05
-  }
-]
+{
+  "active_profile_id": "tplprof-1795948324846-4f2cd208feefb8",
+  "auto_profile_from_tags": true,
+  "profiles": [
+    {
+      "id": "tplprof-867525bb-a6da-4e7e-ae0b-4bf00798dc9d",
+      "name": "big-box",
+      "tags": [
+        "big"
+      ],
+      "triggers": [
+        {
+          "id": "rule-1795591626026-43b08fbeb0812",
+          "name": "",
+          "conditions": [
+            {
+              "id": "piece-1795947539130-36fd9f67228458",
+              "kind": "openvla_phase",
+              "openvla_profile": "small-box-horizon",
+              "openvla_phase_id": ""
+            },
+            {
+              "id": "piece-1795947686728-c5ca68cf485988",
+              "kind": "yolo_active_tags",
+              "tags": [],
+              "match": "all"
+            }
+          ],
+          "openvla_profile": "",
+          "openvla_phase_id": "",
+          "yolo_tag": "",
+          "yolo_label": "",
+          "yolo_min_count": 1,
+          "end_openvla_profile": "",
+          "end_openvla_phase_id": "",
+          "end_yolo_tag": "",
+          "end_yolo_label": "",
+          "end_yolo_min_count": 1,
+          "actions": [],
+          "policy_id": "",
+          "waist_mode": "",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05
+        },
+        {
+          "id": "rule-1795593763912-62916e44ae84c8",
+          "name": "",
+          "conditions": [],
+          "openvla_profile": "",
+          "openvla_phase_id": "",
+          "yolo_tag": "",
+          "yolo_label": "",
+          "yolo_min_count": 1,
+          "end_openvla_profile": "",
+          "end_openvla_phase_id": "",
+          "end_yolo_tag": "",
+          "end_yolo_label": "",
+          "end_yolo_min_count": 1,
+          "actions": [],
+          "policy_id": "",
+          "waist_mode": "",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05
+        }
+      ]
+    },
+    {
+      "id": "tplprof-1795948324846-4f2cd208feefb8",
+      "name": "small-box-vertical",
+      "tags": [
+        "small",
+        "vertical"
+      ],
+      "triggers": [
+        {
+          "id": "rule-1795591626026-43b08fbeb0812",
+          "name": "",
+          "conditions": [
+            {
+              "id": "piece-1795947539130-36fd9f67228458",
+              "kind": "openvla_phase",
+              "openvla_profile": "small-box-horizon",
+              "openvla_phase_id": ""
+            },
+            {
+              "id": "piece-1795947686728-c5ca68cf485988",
+              "kind": "yolo_active_tags",
+              "tags": [],
+              "match": "all"
+            }
+          ],
+          "openvla_profile": "",
+          "openvla_phase_id": "",
+          "yolo_tag": "",
+          "yolo_label": "",
+          "yolo_min_count": 1,
+          "end_openvla_profile": "",
+          "end_openvla_phase_id": "",
+          "end_yolo_tag": "",
+          "end_yolo_label": "",
+          "end_yolo_min_count": 1,
+          "actions": [],
+          "policy_id": "",
+          "waist_mode": "",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05
+        },
+        {
+          "id": "rule-1795593763912-62916e44ae84c8",
+          "name": "",
+          "conditions": [],
+          "openvla_profile": "",
+          "openvla_phase_id": "",
+          "yolo_tag": "",
+          "yolo_label": "",
+          "yolo_min_count": 1,
+          "end_openvla_profile": "",
+          "end_openvla_phase_id": "",
+          "end_yolo_tag": "",
+          "end_yolo_label": "",
+          "end_yolo_min_count": 1,
+          "actions": [],
+          "policy_id": "",
+          "waist_mode": "",
+          "waist_partial_file": "",
+          "waist_pose_name": "",
+          "waist_speed": 0.05
+        }
+      ]
+    }
+  ]
+}

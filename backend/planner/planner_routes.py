@@ -28,6 +28,7 @@ from web.planner.schemas import (
     ContinuousTaskProfile,
     StopMotionRequest,
     StopMotionResponse,
+    TaskPlannerProfile,
     TaskPolicyRule,
     TaskPolicyRulesResponse,
     LerobotChunkCheckRequest,
@@ -144,6 +145,9 @@ def register_planner_routes(
                     for row in rows or []
                 ],
                 tags=[str(tag) for tag in (tags or [])],
+                body_pose_file=str(bucket.get("body_pose_file") or "")
+                if isinstance(bucket, dict)
+                else "",
                 hand_pose_file=str(bucket.get("hand_pose_file") or "")
                 if isinstance(bucket, dict)
                 else "",
@@ -184,12 +188,16 @@ def register_planner_routes(
                         tags.append(text)
                         if len(tags) >= 5:
                             break
+                    body_pose_file = hand_pose_map.normalize_pose_filename(
+                        bucket.body_pose_file
+                    )
                     hand_pose_file = hand_pose_map.normalize_pose_filename(
                         bucket.hand_pose_file
                     )
                     document[profile_name] = {
                         "phases": _phase_rows_from_input(list(bucket.phases or [])),
                         "tags": tags,
+                        "body_pose_file": body_pose_file,
                         "hand_pose_file": hand_pose_file,
                     }
                 phase_store.replace_document(active_profile=active, profiles=document)
@@ -412,7 +420,11 @@ def register_planner_routes(
             )
             if not isinstance(phase_row, dict):
                 raise HTTPException(status_code=404, detail="Phase를 찾을 수 없습니다")
-            pose_file = str(phase_row.get("pose_file") or "").strip() or None
+            pose_file = (
+                str(phase_row.get("pose_file") or "").strip()
+                or phase_store.body_pose_file_for(profile_name)
+                or None
+            )
             pose_name_value = str(phase_row.get("pose_name") or "").strip()
             all_joints = None
             if pose_name_value:
@@ -433,23 +445,55 @@ def register_planner_routes(
             return WaistJointsResponse(joints=waist)
         raise HTTPException(status_code=400, detail=f"지원하지 않는 waist_mode: {mode}")
 
+    def _task_rules_response() -> TaskPolicyRulesResponse:
+        task_rules_store.ensure_file()
+        doc = task_rules_store.read()
+        profiles = [
+            TaskPlannerProfile.model_validate(row) for row in doc.get("profiles") or []
+        ]
+        active = str(doc.get("active_profile_id") or "").strip()
+        rules: list[TaskPolicyRule] = []
+        for profile in profiles:
+            if profile.id == active:
+                rules = profile.triggers
+                break
+        if not rules and profiles:
+            rules = profiles[0].triggers
+        return TaskPolicyRulesResponse(
+            file=str(task_rules_store.path),
+            active_profile_id=active or (profiles[0].id if profiles else ""),
+            auto_profile_from_tags=bool(doc.get("auto_profile_from_tags", True)),
+            profiles=profiles,
+            rules=rules,
+        )
+
     @app.get("/api/planner/task-policy-rules", response_model=TaskPolicyRulesResponse)
     def list_task_policy_rules() -> TaskPolicyRulesResponse:
-        task_rules_store.ensure_file()
-        raw = task_rules_store.read()
-        rules = [TaskPolicyRule.model_validate(row) for row in raw]
-        return TaskPolicyRulesResponse(file=str(task_rules_store.path), rules=rules)
+        return _task_rules_response()
 
     @app.put("/api/planner/task-policy-rules", response_model=TaskPolicyRulesResponse)
     def save_task_policy_rules(
         request: SaveTaskPolicyRulesRequest,
     ) -> TaskPolicyRulesResponse:
-        rows = [rule.model_dump() for rule in request.rules]
         try:
-            task_rules_store.replace(rows)
+            if request.profiles:
+                payload = {
+                    "active_profile_id": request.active_profile_id,
+                    "auto_profile_from_tags": request.auto_profile_from_tags
+                    if request.auto_profile_from_tags is not None
+                    else True,
+                    "profiles": [p.model_dump() for p in request.profiles],
+                }
+                task_rules_store.replace(payload)
+            elif request.rules is not None:
+                task_rules_store.replace_flat_rules(
+                    [rule.model_dump() for rule in request.rules]
+                )
+            else:
+                raise HTTPException(status_code=400, detail="profiles 또는 rules가 필요합니다")
         except OSError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
-        return TaskPolicyRulesResponse(file=str(task_rules_store.path), rules=request.rules)
+        return _task_rules_response()
 
     @app.get("/api/planner/continuous-tasks", response_model=ContinuousTasksResponse)
     def list_continuous_tasks() -> ContinuousTasksResponse:

@@ -201,7 +201,18 @@
                   aria-selected="true"
                   aria-controls="openvla-pane-inference"
                 >
-                  추론 실행
+                  목표 작업 추론
+                </button>
+                <button
+                  type="button"
+                  class="openvla-bookmark"
+                  id="openvla-bookmark-adapter"
+                  role="tab"
+                  data-openvla-pane="adapter"
+                  aria-selected="false"
+                  aria-controls="openvla-pane-adapter"
+                >
+                  추론 설정
                 </button>
                 <button
                   type="button"
@@ -212,7 +223,7 @@
                   aria-selected="false"
                   aria-controls="openvla-pane-phases"
                 >
-                  Phase 설정
+                  목표 프로필 설정
                 </button>
               </nav>
               <div class="openvla-side-panes">
@@ -227,18 +238,14 @@
                       openVLA 모델 로드 중
                     </p>
                     <h2 class="panel-group-title">작업 지시</h2>
-                    <label id="openvla-section-field" class="openvla-section-field" hidden>
-                      <span class="openvla-section-label">Section</span>
-                      <select
-                        id="openvla-section"
-                        class="openvla-section-select"
-                        aria-label="추론에 사용할 Section"
-                        disabled
-                      ></select>
-                    </label>
-                    <div class="openvla-actions">
-                      <div class="openvla-instruction-wrap">
-                        <div class="openvla-instruction-combo">
+                    <div class="openvla-command-stack">
+                      <div class="openvla-actions openvla-actions--instruction">
+                        <label
+                          class="openvla-labeled-control openvla-labeled-control--grow openvla-instruction-wrap"
+                          for="openvla-instruction"
+                        >
+                          <span class="openvla-section-label">지시문</span>
+                          <div class="openvla-instruction-combo">
                           <input
                             type="text"
                             id="openvla-instruction"
@@ -257,27 +264,12 @@
                             role="listbox"
                             hidden
                           ></ul>
-                        </div>
+                          </div>
+                        </label>
+                        <button type="button" id="openvla-run" class="btn-primary" disabled>
+                          추론
+                        </button>
                       </div>
-                      <button type="button" id="openvla-run" class="btn-primary" disabled>
-                        추론
-                      </button>
-                    </div>
-                    <h2 class="panel-group-title panel-group-title--spaced">Phase 프로필</h2>
-                    <div class="openvla-inference-profile-row">
-                      <label class="openvla-inference-profile-auto">
-                        <input
-                          type="checkbox"
-                          id="openvla-inference-auto-tag"
-                          checked
-                        />
-                        <span>Tag를 통해 자동으로 프로필 선택</span>
-                      </label>
-                      <select
-                        id="openvla-inference-profile"
-                        class="openvla-inference-profile-select"
-                        aria-label="추론에 사용할 Phase 프로필"
-                      ></select>
                     </div>
                     <h2 class="panel-group-title panel-group-title--spaced">추론 결과</h2>
                     <div class="openvla-results">
@@ -405,6 +397,68 @@
                   </div>
                 </div>
                 <div
+                  class="openvla-side-pane openvla-inference-settings-pane openvla-main-scroll"
+                  id="openvla-pane-adapter"
+                  role="tabpanel"
+                  aria-labelledby="openvla-bookmark-adapter"
+                  hidden
+                >
+                  <div
+                    id="openvla-section-block"
+                    class="openvla-section-block"
+                    hidden
+                  >
+                    <h2 class="panel-group-title">Section</h2>
+                    <label class="openvla-inference-profile-auto openvla-section-auto">
+                      <input
+                        type="checkbox"
+                        id="openvla-inference-auto-section"
+                        checked
+                      />
+                      <span>Tag를 통해 자동으로 추론 Adapter 선택</span>
+                    </label>
+                    <label
+                      id="openvla-section-field"
+                      class="openvla-labeled-control openvla-labeled-control--full openvla-section-field"
+                    >
+                      <span class="openvla-section-label">Section</span>
+                      <select
+                        id="openvla-section"
+                        class="openvla-section-select"
+                        aria-label="추론에 사용할 Section"
+                        disabled
+                      ></select>
+                    </label>
+                  </div>
+                  <h2 class="panel-group-title panel-group-title--spaced">Phase 프로필</h2>
+                  <div class="openvla-inference-profile-row">
+                    <label class="openvla-inference-profile-auto">
+                      <input
+                        type="checkbox"
+                        id="openvla-inference-auto-tag"
+                        checked
+                      />
+                      <span>Tag를 통해 자동으로 프로필 선택</span>
+                    </label>
+                    <select
+                      id="openvla-inference-profile"
+                      class="openvla-inference-profile-select"
+                      aria-label="추론에 사용할 Phase 프로필"
+                    ></select>
+                  </div>
+                  <h2 class="panel-group-title panel-group-title--spaced">Adapter 태그</h2>
+                  <p id="openvla-adapter-tag-model" class="openvla-adapter-tag-model" hidden></p>
+                  <div
+                    id="openvla-adapter-tag-map-error"
+                    class="lerobot-policy-error"
+                    hidden
+                  ></div>
+                  <ul
+                    id="openvla-adapter-tag-map-list"
+                    class="lerobot-policy-list lerobot-tag-map-list openvla-adapter-tag-map-list"
+                  ></ul>
+                </div>
+                <div
                   class="openvla-side-pane openvla-phase-pane"
                   id="openvla-pane-phases"
                   role="tabpanel"
@@ -428,7 +482,18 @@
                       class="openvla-phase-profile-bundle"
                       aria-labelledby="openvla-phase-profiles-label"
                     >
-                      <div class="openvla-phase-hand-row">
+                      <div class="openvla-phase-pose-files-stack">
+                        <div class="openvla-phase-hand-row">
+                          <label class="openvla-phase-hand-label" for="openvla-phase-body-file"
+                            >공통 자세</label
+                          >
+                          <select
+                            id="openvla-phase-body-file"
+                            class="openvla-phase-hand-select"
+                            aria-label="이 프로필의 Phase·Waypoint 공통 몸 자세 파일"
+                          ></select>
+                        </div>
+                        <div class="openvla-phase-hand-row">
                         <label class="openvla-phase-hand-label" for="openvla-phase-hand-file"
                           >핸드 자세</label
                         >
@@ -437,6 +502,7 @@
                           class="openvla-phase-hand-select"
                           aria-label="이 프로필에서 사용할 핸드 자세 파일"
                         ></select>
+                        </div>
                       </div>
                       <h3 class="openvla-phase-board-title">Phase 목록</h3>
                       <div
@@ -866,19 +932,11 @@
                       id="planner-lerobot-match"
                       class="planner-lerobot-match"
                       aria-live="polite"
-                    >
-                      —
-                    </p>
-                    <p
-                      id="planner-lerobot-gap-meta"
-                      class="planner-meta planner-lerobot-gap-meta"
-                    >
-                      LeRobot 정책이 실행 중이 아닙니다
-                    </p>
+                      hidden
+                    ></p>
                     <dl
                       id="planner-lerobot-gap-wrap"
                       class="openvla-result-metrics planner-lerobot-gap-metrics"
-                      hidden
                       aria-label="LeRobot 목표 vs OpenVLA 오차"
                     >
                       <div class="openvla-metric-row openvla-metric-row--phase-errors">
@@ -919,6 +977,14 @@
                   </div>
                   </div>
                   <div class="planner-card planner-task-controls">
+                    <label class="openvla-inference-profile-auto planner-task-auto-profile">
+                      <input
+                        type="checkbox"
+                        id="planner-task-auto-profile-tag"
+                        checked
+                      />
+                      <span>Tag 를 통해 자동으로 실행될 Task 선택</span>
+                    </label>
                     <label class="planner-task-command-field" for="planner-task-command">
                       <span class="planner-sublabel planner-task-command-label">명령어</span>
                       <input
@@ -958,18 +1024,51 @@
                 >
                   <div class="planner-settings-stack">
                     <div class="planner-card planner-task-settings-card">
-                      <ul
-                        id="planner-task-rules-list"
-                        class="planner-task-rules-list"
-                        aria-live="polite"
-                      ></ul>
-                      <button
-                        type="button"
-                        class="btn-ghost planner-task-rule-add"
-                        id="planner-task-rule-add"
-                      >
-                        조건 추가
-                      </button>
+                      <div class="planner-task-profile-group">
+                        <div class="openvla-phase-profiles-row">
+                          <span
+                            class="openvla-phase-profiles-label"
+                            id="planner-task-profiles-label"
+                            >Task 프로필</span
+                          >
+                          <div
+                            id="planner-task-profiles"
+                            class="openvla-phase-profiles"
+                            role="tablist"
+                            aria-labelledby="planner-task-profiles-label"
+                          ></div>
+                        </div>
+                        <div
+                          class="openvla-phase-tags-block planner-task-profile-tags-block"
+                          id="planner-task-profile-tags-block"
+                        >
+                          <div class="openvla-phase-tags-row">
+                            <span class="openvla-phase-tags-label">프로필 태그</span>
+                            <div id="planner-task-profile-tags" class="openvla-phase-tags"></div>
+                          </div>
+                          <input
+                            type="text"
+                            id="planner-task-profile-tag-input"
+                            class="openvla-phase-tag-input"
+                            maxlength="48"
+                            spellcheck="false"
+                            placeholder="태그 입력 후 Enter (최대 8개)"
+                            aria-label="Task 프로필 태그 입력"
+                          />
+                        </div>
+                        <ul
+                          id="planner-task-rules-list"
+                          class="planner-task-rules-list"
+                          aria-live="polite"
+                        ></ul>
+                        <button
+                          type="button"
+                          class="btn-ghost planner-task-rule-add"
+                          id="planner-task-rule-add"
+                        >
+                          Trigger 추가
+                        </button>
+                      </div>
                       <p
                         id="planner-task-settings-status"
                         class="planner-meta"

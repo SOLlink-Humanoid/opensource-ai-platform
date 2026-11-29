@@ -90,7 +90,8 @@ function renderPlannerLerobotPolicyMatch({ yolo, openvla, phaseRows, phaseProfil
 
   const rules = getEffectivePlannerRules();
   if (!rules.length) {
-    root.textContent = "—";
+    root.hidden = true;
+    root.textContent = "";
     root.classList.remove("is-match", "is-empty");
     root.dataset.policyId = "";
     return;
@@ -109,10 +110,12 @@ function renderPlannerLerobotPolicyMatch({ yolo, openvla, phaseRows, phaseProfil
   root.classList.toggle("is-empty", !policyId);
 
   if (policyId) {
+    root.hidden = false;
     root.textContent = policyDisplayName(policyId);
     return;
   }
-  root.textContent = "일치하는 Policy 없음";
+  root.hidden = true;
+  root.textContent = "";
 }
 
 function renderPlannerOpenvlaPhaseProfile(profileName) {

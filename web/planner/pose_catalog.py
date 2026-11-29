@@ -218,8 +218,15 @@ class PoseCatalog:
                         return joints
         return None
 
-    def joints_for_phase(self, phase: dict[str, Any]) -> dict[str, float] | None:
+    def joints_for_phase(
+        self,
+        phase: dict[str, Any],
+        *,
+        default_pose_file: str | None = None,
+    ) -> dict[str, float] | None:
         pose_file = str(phase.get("pose_file") or "").strip() or None
+        if not pose_file and default_pose_file:
+            pose_file = str(default_pose_file).strip() or None
         phase_id = str(phase.get("id") or "")
         if phase_id:
             by_id = self.joints_for_id(phase_id, file=pose_file)

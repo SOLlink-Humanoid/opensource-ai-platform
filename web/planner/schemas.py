@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class PhaseModel(BaseModel):
@@ -41,6 +41,7 @@ class HandPoseFileOption(BaseModel):
 class PhaseProfilePayload(BaseModel):
     phases: list["PhaseEntryInput"] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list, max_length=5)
+    body_pose_file: str = ""
     hand_pose_file: str = ""
 
 
@@ -116,18 +117,31 @@ class WaistJointsResponse(BaseModel):
 
 
 class TaskActionStep(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     id: str
     kind: str = ""
     policy_id: str = ""
+    section: str = ""
     waist_mode: str = ""
     waist_partial_file: str = ""
     waist_pose_name: str = ""
     waist_speed: float = Field(0.05, ge=0.01, le=2.0)
 
 
+class TaskTriggerCondition(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str = ""
+    kind: str = ""
+
+
 class TaskPolicyRule(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     id: str
     name: str = ""
+    conditions: list[TaskTriggerCondition] = Field(default_factory=list)
     openvla_profile: str = ""
     openvla_phase_id: str = ""
     yolo_tag: str = ""
@@ -146,13 +160,28 @@ class TaskPolicyRule(BaseModel):
     waist_speed: float = Field(0.05, ge=0.01, le=2.0)
 
 
+class TaskPlannerProfile(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    name: str = ""
+    tags: list[str] = Field(default_factory=list)
+    triggers: list[TaskPolicyRule] = Field(default_factory=list)
+
+
 class TaskPolicyRulesResponse(BaseModel):
     file: str
+    active_profile_id: str = ""
+    auto_profile_from_tags: bool = True
+    profiles: list[TaskPlannerProfile] = Field(default_factory=list)
     rules: list[TaskPolicyRule] = Field(default_factory=list)
 
 
 class SaveTaskPolicyRulesRequest(BaseModel):
-    rules: list[TaskPolicyRule] = Field(default_factory=list)
+    active_profile_id: str = ""
+    auto_profile_from_tags: bool | None = None
+    profiles: list[TaskPlannerProfile] = Field(default_factory=list)
+    rules: list[TaskPolicyRule] | None = None
 
 
 class ContinuousTaskStep(BaseModel):

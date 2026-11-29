@@ -5,6 +5,7 @@ import { applyTaskWaistStep } from "./planner_task_waist.js";
 
 export const ACTION_KINDS = {
   waist: "허리 이동",
+  openvla_adapter: "OpenVLA Adapter 변경",
   lerobot_policy: "LeRobot Policy",
 };
 
@@ -20,6 +21,7 @@ export function defaultActionStep(kind) {
     id: newActionId(),
     kind: token,
     policy_id: "",
+    section: "",
     waist_mode: token === "waist" ? "partial" : "",
     waist_partial_file: "",
     waist_pose_name: "",
@@ -80,6 +82,13 @@ function waistStepReady(step) {
   return false;
 }
 
+function adapterStepReady(step) {
+  return (
+    String(step?.kind || "") === "openvla_adapter" &&
+    Boolean(String(step.section || "").trim())
+  );
+}
+
 function policyStepReady(step) {
   return (
     String(step?.kind || "") === "lerobot_policy" &&
@@ -92,6 +101,7 @@ export function ruleHasRunnableActions(rule) {
   return steps.some((step) => {
     const kind = String(step.kind || "");
     if (kind === "waist") return waistStepReady(step);
+    if (kind === "openvla_adapter") return adapterStepReady(step);
     if (kind === "lerobot_policy") return policyStepReady(step);
     return false;
   });
@@ -110,6 +120,9 @@ export function ruleExecutionSignature(rule, ruleIndex) {
   const steps = normalizeActions(rule);
   const parts = steps.map((step) => {
     const kind = String(step.kind || "");
+    if (kind === "openvla_adapter") {
+      return `a:${step.section}`;
+    }
     if (kind === "lerobot_policy") {
       return `p:${step.policy_id}`;
     }
@@ -133,6 +146,10 @@ export function describeActionStepsBrief(rule) {
   return steps
     .map((step, i) => {
       const kind = String(step.kind || "");
+      if (kind === "openvla_adapter") {
+        const sec = String(step.section || "").trim();
+        return `${i + 1}. Adapter ${sec || "—"}`;
+      }
       if (kind === "lerobot_policy") {
         const id = String(step.policy_id || "").trim();
         return `${i + 1}. Policy ${id || "—"}`;
@@ -159,6 +176,7 @@ export async function executeTaskRuleActions(
   const steps = normalizeActions(rule).filter((step) => {
     const kind = String(step.kind || "");
     if (kind === "waist") return waistStepReady(step);
+    if (kind === "openvla_adapter") return adapterStepReady(step);
     if (kind === "lerobot_policy") return policyStepReady(step);
     return false;
   });
@@ -176,6 +194,21 @@ export async function executeTaskRuleActions(
       appendPlannerTaskStage("실행", `단계 ${stepNo}/${steps.length} — 허리 이동`);
       const waistRes = await applyTaskWaistStep(step, rule, { apiPost, signal });
       if (waistRes?.ok === false) {
+        return { ok: false, policyId: "" };
+      }
+      continue;
+    }
+    if (kind === "openvla_adapter") {
+      const section = String(step.section || "").trim();
+      appendPlannerTaskStage(
+        "실행",
+        `단계 ${stepNo}/${steps.length} — OpenVLA Section ${section}`
+      );
+      try {
+        await apiPost("/api/openvla/section", { section });
+        appendPlannerTaskLog(`OpenVLA Section → ${section}`, { level: "ok" });
+      } catch (err) {
+        appendPlannerTaskLog(`Section 변경 실패: ${err?.message || err}`, { level: "err" });
         return { ok: false, policyId: "" };
       }
       continue;
