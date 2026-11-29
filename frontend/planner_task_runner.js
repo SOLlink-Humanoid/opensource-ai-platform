@@ -1,12 +1,17 @@
 /**
  * Task 흐름: OpenVLA 탐지 → 현재 Phase 결정 → Phase가 바뀌었으면 그 Phase 카드의
  * 동작을 차례대로 실행 → 다시 탐지. Stop까지 반복한다.
- * 다시 탐지하는 시점은 LeRobot 움직임이 거의 멎었을 때, 그리고 Policy를 시작한 뒤
- * 양팔이 그 Policy를 시작시킨 탐지의 목표 자세에 수렴했을 때(Policy 시작마다 한 번)이다.
+ * 다시 탐지하는 시점은 LeRobot 움직임이 거의 멎었을 때, 그리고 Policy 실행 중 양팔이
+ * 목표 자세에 수렴했을 때다. 목표 자세는 OpenVLA가 출력한 다음 Phase에 설정한 자세이며
+ * (OpenVLA가 추론한 관절값은 쓰지 않는다), 목표 Phase마다 한 번만 수렴으로 탐지한다.
  */
 
 import { formatOpenvlaResultPhaseText } from "./openvla_phase_display.js";
-import { executeTaskRuleActions, ruleHasRunnableActions } from "./planner_task_actions.js";
+import {
+  executeTaskRuleActions,
+  ruleHasRunnableActions,
+  ruleInterruptsRunningPolicy,
+} from "./planner_task_actions.js";
 import {
   armTargetErrors,
   formatArmTargetErrors,
@@ -44,11 +49,24 @@ let deps = null;
 let taskRun = idleTaskRun();
 
 /**
- * targetJoints: Phase 카드의 동작을 시작시킨 탐지의 OpenVLA 목표 관절값.
+ * goal: OpenVLA가 마지막으로 출력한 다음 Phase와 그 Phase에 설정한 자세
+ *   { key: Phase id, label, joints | null }. 수렴 감시의 목표다.
+ * policyId: 이 Task가 실행해 둔 LeRobot Policy ("" = 없음).
  * targetWatch: 실행 중인 Policy의 목표 자세 수렴 감시 (없으면 null).
+ * watchedGoalKey: 수렴 감시를 마지막으로 건 목표 Phase. 같은 목표에는 다시 걸지 않는다.
+ * poseJoints: Phase id → 그 Phase에 설정한 자세의 관절값 (읽지 못했으면 null).
  */
 function idleTaskRun() {
-  return { active: false, abort: null, waistMoving: false, targetJoints: null, targetWatch: null };
+  return {
+    active: false,
+    abort: null,
+    waistMoving: false,
+    goal: null,
+    policyId: "",
+    targetWatch: null,
+    watchedGoalKey: "",
+    poseJoints: new Map(),
+  };
 }
 
 export function setPlannerTaskRunnerDeps(d) {
@@ -67,9 +85,14 @@ export async function stopPlannerTask(reason = "사용자 중지") {
   if (!taskRun.active || taskRun.abort?.signal.aborted) return;
   taskRun.abort.abort();
   appendPlannerTaskLog(reason, { level: "err" });
-  const jobs = [deps.lerobotPolicyStop({ silent: true })];
+  const jobs = [deps.lerobotPolicyStop({ silent: true, force: true })];
   if (taskRun.waistMoving) jobs.push(deps.apiPost("/api/motion/stop", {}));
-  await Promise.allSettled(jobs);
+  const [policyStop] = await Promise.allSettled(jobs);
+  if (policyStop.status === "rejected" || policyStop.value === false) {
+    appendPlannerTaskLog("LeRobot Policy 중지 요청 실패 — LeRobot 탭에서 상태를 확인하세요", {
+      level: "err",
+    });
+  }
 }
 
 function requireDeps() {
@@ -122,6 +145,7 @@ async function policyLiveState() {
 async function stopRunningPolicy(signal, why) {
   // 수렴 감시는 Policy와 함께 끝난다.
   taskRun.targetWatch = null;
+  taskRun.policyId = "";
   const before = await policyStatus();
   if (before && !before.running) return;
   appendPlannerTaskLog(`LeRobot Policy 중지 (${why})`);
@@ -150,6 +174,7 @@ async function startPolicy(policyId, step, signal) {
   const status = await policyStatus();
   if (status?.running && String(status.policy || "") === policyId) {
     appendPlannerTaskLog(`LeRobot Policy 이미 실행 중 — 그대로 유지: ${label}`, { level: "ok" });
+    taskRun.policyId = policyId;
     return { policyId, alreadyRunning: true };
   }
   await stopRunningPolicy(signal, "다음 Policy로 교체");
@@ -174,6 +199,7 @@ async function startPolicy(policyId, step, signal) {
     `LeRobot Policy 시작: ${label} (동작 속도 ${motionSpeed} rad/tick)`,
     { level: "ok" }
   );
+  taskRun.policyId = policyId;
   armTargetWatch(startPositions);
   return {
     policyId,
@@ -183,19 +209,75 @@ async function startPolicy(policyId, step, signal) {
   };
 }
 
-/** 방금 시작한 Policy에 목표 자세 수렴 감시를 건다. 목표는 이 Policy를 시작시킨 탐지의 것이다. */
+/** Phase에 설정한 자세의 관절값. 읽을 수 없으면 null (Phase마다 한 번만 알린다). */
+async function phasePoseJoints(row) {
+  const run = taskRun;
+  const phaseId = String(row.id || "");
+  if (run.poseJoints.has(phaseId)) return run.poseJoints.get(phaseId);
+  let joints = null;
+  let why = "설정한 자세에 관절값이 없습니다";
+  try {
+    const params = new URLSearchParams({
+      profile: deps.getOpenvlaInferenceProfileName?.() || "",
+      phase_id: phaseId,
+    });
+    const body = await deps.api(`/api/planner/phase-pose-joints?${params}`);
+    if (body?.joints && Object.keys(body.joints).length) joints = body.joints;
+  } catch (err) {
+    why = String(err?.message || err);
+    if (why === "Not Found") why = "자세 조회 API 없음 — 백엔드를 재시작했는지 확인하세요";
+  }
+  run.poseJoints.set(phaseId, joints);
+  if (!joints) {
+    appendPlannerTaskLog(
+      `${taskPhaseLabel(row)}에 설정한 자세를 읽을 수 없습니다 (${why}) — ` +
+        "이 Phase가 목표인 동안은 움직임이 멎을 때만 다시 탐지합니다",
+      { level: "err" }
+    );
+  }
+  return joints;
+}
+
+/** OpenVLA가 출력한 다음 Phase를 수렴 목표로 삼는다. */
+async function setGoalPhase(row) {
+  const run = taskRun;
+  const key = String(row.id || "");
+  if (run.goal?.key === key) return;
+  run.goal = { key, label: taskPhaseLabel(row), joints: await phasePoseJoints(row) };
+}
+
+/**
+ * 실행 중인 Policy에 목표 자세 수렴 감시를 건다. 목표는 지금의 목표 Phase에 설정한 자세다.
+ * 한 목표 Phase에는 한 번만 건다 (수렴으로 탐지한 뒤 같은 목표로 되풀이하지 않는다).
+ */
 function armTargetWatch(startPositions) {
-  const target = taskRun.targetJoints;
-  const errors = startPositions ? armTargetErrors(target, startPositions) : null;
+  const goal = taskRun.goal;
+  taskRun.targetWatch = null;
+  taskRun.watchedGoalKey = goal?.key ?? "";
+  if (!goal?.joints) return;
+  const errors = startPositions ? armTargetErrors(goal.joints, startPositions) : null;
   if (startPositions && !errors) {
-    appendPlannerTaskLog("OpenVLA 목표 관절값에 팔 관절이 없어 목표 자세 수렴은 보지 않습니다");
+    appendPlannerTaskLog(`${goal.label}에 설정한 자세에 팔 관절이 없어 목표 자세 수렴은 보지 않습니다`);
     return;
   }
-  taskRun.targetWatch = { target, start: startPositions, moved: false };
+  taskRun.targetWatch = {
+    label: goal.label,
+    target: goal.joints,
+    start: startPositions,
+    moved: false,
+  };
   const limit = getPlannerTaskFlowSettings().converge_error_rad;
   appendPlannerTaskLog(
-    `목표 자세까지 ${formatArmTargetErrors(errors)} — 양팔 모두 ${limit} rad 이하가 되면 한 번 다시 탐지합니다`
+    `목표 자세: ${goal.label} (지금 ${formatArmTargetErrors(errors)}) — ` +
+      `양팔 모두 ${limit} rad 이하가 되면 한 번 다시 탐지합니다`
   );
+}
+
+/** 목표 Phase가 바뀌었는데 Policy가 그대로 실행 중이면 새 목표로 수렴 감시를 다시 건다. */
+async function followGoalChange() {
+  const goal = taskRun.goal;
+  if (!taskRun.policyId || !goal || goal.key === taskRun.watchedGoalKey) return;
+  armTargetWatch(await readJointPositions());
 }
 
 /** 방금 시작한 Policy가 실제로 명령을 내기 시작할 때까지 기다린다. */
@@ -246,10 +328,11 @@ async function readJointPositions() {
  * 다음 탐지 시점까지 기다린다. 둘 중 먼저 오는 쪽으로 돌아온다.
  *  - 정지: 가장 빠른 관절의 속도가 기준보다 느린 상태가 유지 시간만큼 이어진다.
  *  - 수렴 (watchTarget 일 때만): 실행 중인 Policy가 관절을 움직였고, 양팔 각각의 목표 자세
- *    오차가 수렴 범위 이하가 된다. Policy를 시작할 때마다 한 번만 일어난다.
+ *    (목표 Phase에 설정한 자세) 오차가 수렴 범위 이하가 된다. 목표 Phase마다 한 번만 일어난다.
  * gate 가 방금 시작한 Policy이면 명령이 나오기 시작하고 최소 실행 시간이 지난 뒤에만,
  * 아니면 minGapMs 가 지난 뒤에만 돌아온다.
- * @returns {Promise<{ reason: "still", speed: number } | { reason: "converged", errors: object }>}
+ * @returns {Promise<{ reason: "still", speed: number } |
+ *   { reason: "converged", errors: object, label: string }>}
  */
 async function waitForRedetect(signal, { gate = null, minGapMs = 0, watchTarget = false } = {}) {
   const flow = getPlannerTaskFlowSettings();
@@ -280,7 +363,7 @@ async function waitForRedetect(signal, { gate = null, minGapMs = 0, watchTarget 
         const errors = armTargetErrors(watch.target, positions);
         if (watch.moved && now >= notBefore && errors && errors.worst <= flow.converge_error_rad) {
           taskRun.targetWatch = null;
-          return { reason: "converged", errors };
+          return { reason: "converged", errors, label: watch.label };
         }
       }
       if (prev && now - prevAt >= MIN_SPEED_SAMPLE_MS) {
@@ -301,13 +384,37 @@ async function waitForRedetect(signal, { gate = null, minGapMs = 0, watchTarget 
   }
 }
 
+/**
+ * OpenVLA 탐지 1회: 결과를 화면에 반영하고, 출력된 다음 Phase에 설정한 자세를 수렴 목표로
+ * 삼는다. Phase를 해석할 수 없는 결과면 목표는 그대로 둔다.
+ */
+async function detect(signal) {
+  throwIfAborted(signal);
+  const openvla = await deps.runOpenvlaInferCore();
+  deps.renderPlannerAfterOpenvla?.(openvla);
+  throwIfAborted(signal);
+  if (openvla?.error) throw new TaskFailure(`OpenVLA 오류: ${openvla.error}`);
+  const phaseRows = deps.getOpenvlaInferencePhaseRows?.() || [];
+  const resolved = resolveTaskPhase(openvla, phaseRows);
+  if (resolved.predictedRow) {
+    await setGoalPhase(resolved.predictedRow);
+    throwIfAborted(signal);
+  }
+  return { openvla, phaseRows, resolved };
+}
+
 async function moveWaist(step, rule, signal) {
   // 허리는 플랫폼이 직접 움직인다. LeRobot Policy와 동시에 명령하지 않는다.
   await stopRunningPolicy(signal, "허리 이동 전");
   throwIfAborted(signal);
   taskRun.waistMoving = true;
   try {
-    const res = await applyTaskWaistStep(step, rule, { apiPost: deps.apiPost, signal });
+    // readJoints 를 넘기면 허리가 실제로 목표에 도달했을 때만 성공으로 돌아온다.
+    const res = await applyTaskWaistStep(step, rule, {
+      apiPost: deps.apiPost,
+      readJoints: readJointPositions,
+      signal,
+    });
     return res?.ok === true;
   } catch (err) {
     if (err?.name === "AbortError") throw err;
@@ -323,6 +430,15 @@ function actionHooks(signal) {
     onStep: (step) => setPlannerRunningAction(step?.id || ""),
     moveWaist: (step, rule) => moveWaist(step, rule, signal),
     applySection: (section) => deps.applyOpenvlaSection(section),
+    inferOpenvla: async () => {
+      // 새 Adapter의 결과로 목표 Phase(수렴 목표)를 갱신한다. 현재 Phase는 다음 탐지에서 정한다.
+      const { openvla, phaseRows } = await detect(signal);
+      const text = predictedPhaseText(openvla, phaseRows);
+      appendPlannerTaskLog(`OpenVLA Adapter 변경 후 탐지 — 다음 Phase: ${text || "해석 불가"}`, {
+        level: "ok",
+      });
+      return true;
+    },
     startPolicy: (policyId, step) => startPolicy(policyId, step, signal),
     finishPolicy: async (gate) => {
       appendPlannerTaskLog("LeRobot 움직임이 멎으면 다음 동작으로 넘어갑니다");
@@ -339,6 +455,11 @@ async function runPhaseActions(phase, signal) {
   if (!rule || !ruleHasRunnableActions(rule)) {
     appendPlannerTaskLog(`${taskPhaseLabel(phase)} — 설정된 동작 없음 (지금 상태 유지)`);
     return null;
+  }
+  if (ruleInterruptsRunningPolicy(rule)) {
+    // 허리 이동·Adapter 변경이 있는 카드: 실행 중인 Policy를 바로 멈추고 시작한다.
+    await stopRunningPolicy(signal, "이 Phase의 동작 실행 전");
+    throwIfAborted(signal);
   }
   const result = await executeTaskRuleActions(rule, { signal, hooks: actionHooks(signal) });
   if (!result.ok) {
@@ -361,14 +482,7 @@ async function runFlow(signal) {
   let repeats = 0;
 
   for (;;) {
-    throwIfAborted(signal);
-    const openvla = await deps.runOpenvlaInferCore();
-    deps.renderPlannerAfterOpenvla?.(openvla);
-    throwIfAborted(signal);
-    if (openvla?.error) throw new TaskFailure(`OpenVLA 오류: ${openvla.error}`);
-
-    const phaseRows = deps.getOpenvlaInferencePhaseRows?.() || [];
-    const resolved = resolveTaskPhase(openvla, phaseRows);
+    const { openvla, phaseRows, resolved } = await detect(signal);
     const text = predictedPhaseText(openvla, phaseRows);
     const nextKey = resolved.current ? String(resolved.current.id) : "";
     let gate = null;
@@ -392,7 +506,6 @@ async function runFlow(signal) {
       if (resolved.current) {
         phaseLabel = taskPhaseLabel(resolved.current);
         appendPlannerTaskLog(`현재 Phase: ${from}${phaseLabel}`, { level: "ok" });
-        taskRun.targetJoints = openvla.target_joints || null;
         gate = await runPhaseActions(resolved.current, signal);
       } else {
         phaseLabel = "";
@@ -410,6 +523,7 @@ async function runFlow(signal) {
       repeats += 1;
     }
 
+    await followGoalChange();
     const wake = await waitForRedetect(signal, {
       gate,
       minGapMs: gate ? 0 : REDETECT_GAP_MS,
@@ -417,7 +531,8 @@ async function runFlow(signal) {
     });
     if (wake.reason === "converged") {
       appendPlannerTaskLog(
-        `목표 자세에 수렴 (${formatArmTargetErrors(wake.errors)}) — OpenVLA가 다시 탐지합니다`,
+        `${wake.label} 자세에 수렴 (${formatArmTargetErrors(wake.errors)}) — ` +
+          "OpenVLA가 다시 탐지합니다",
         { level: "ok" }
       );
     }
@@ -445,11 +560,10 @@ export async function runPlannerTaskFlow() {
       failure = err instanceof TaskFailure ? err.message : `Task 오류: ${err?.message || err}`;
     }
   } finally {
-    setPlannerRunningAction("");
     clearRuntimePhaseProfileForTask();
     try {
       await deps.lerobotPolicyStop({ silent: true });
-    } catch {
+      await deps.lerobotPolicyStop({ silent: true, force: true });
       /* 이미 멈춰 있음 */
     }
     taskRun = idleTaskRun();

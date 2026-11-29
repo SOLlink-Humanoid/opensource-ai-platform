@@ -116,6 +116,17 @@ export function ruleHasRunnableActions(rule) {
   return runnableActionSteps(rule).length > 0;
 }
 
+/**
+ * 이 카드로 넘어오는 즉시 실행 중인 LeRobot Policy를 멈춰야 하는지: 허리 이동이나
+ * OpenVLA Adapter 변경이 있는 카드. LeRobot Policy만 있는 카드는 같은 Policy면 그대로
+ * 이어 가고 다른 Policy면 시작할 때 교체하므로 여기서 멈추지 않는다.
+ */
+export function ruleInterruptsRunningPolicy(rule) {
+  return runnableActionSteps(rule).some(
+    (step) => step.kind === "waist" || step.kind === "openvla_adapter"
+  );
+}
+
 export function primaryPolicyIdFromRule(rule) {
   for (const step of normalizeActions(rule)) {
     if (policyStepReady(step)) {
@@ -131,6 +142,7 @@ export function primaryPolicyIdFromRule(rule) {
  * hooks:
  *   moveWaist(step, rule) → boolean        허리 이동이 끝나면 true
  *   applySection(section) → boolean        OpenVLA Adapter 변경
+ *   inferOpenvla() → boolean               Adapter 변경 직후 OpenVLA 탐지 1회
  *   startPolicy(policyId, step) → gate | null    LeRobot Policy 시작 (실패 시 null)
  *   finishPolicy(gate)                     움직임이 멎을 때까지 기다린 뒤 Policy 중지
  *   onStep(step | null)                    지금 실행 중인 동작 표시
@@ -164,13 +176,11 @@ export async function executeTaskRuleActions(rule, { signal, hooks }) {
           appendPlannerTaskLog(`OpenVLA Adapter 변경 실패: Section ${section}`, { level: "err" });
           return { ok: false, gate: null };
         }
-      } else if (kind === "lerobot_policy") {
-        const policyId = String(step.policy_id || "").trim();
-        appendPlannerTaskStage(head, `LeRobot Policy ${policyId}`);
-        gate = await hooks.startPolicy(policyId, step);
-        if (!gate) return { ok: false, gate: null };
-        if (i < steps.length - 1) {
-          await hooks.finishPolicy(gate);
+        if (hooks.inferOpenvla) {
+          if (!(await hooks.inferOpenvla())) {
+            appendPlannerTaskLog(`OpenVLA Adapter 변경 후 탐지 실패: Section ${section}`, {
+              level: "err",
+            });
           gate = null;
         }
       }

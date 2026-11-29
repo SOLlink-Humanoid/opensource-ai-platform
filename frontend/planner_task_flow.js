@@ -35,7 +35,7 @@ const TARGET_ARM_PARTS = [
 ];
 
 /**
- * OpenVLA 목표 관절값과 지금 관절값의 팔별 오차: 그 팔 관절들의 |목표 − 현재| 합 (rad).
+ * 목표 자세(Phase에 설정한 자세)와 지금 관절값의 팔별 오차: 그 팔 관절들의 |목표 − 현재| 합 (rad).
  * 양쪽에 모두 값이 있는 관절만 센다. 비교할 팔 관절이 하나도 없으면 null.
  * @returns {{ parts: { label: string, error: number }[], worst: number } | null}
  */
