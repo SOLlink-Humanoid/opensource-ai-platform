@@ -20,6 +20,7 @@ import {
   ruleInterruptsRunningPolicy,
 } from "./planner_task_actions.js";
 import {
+  TARGET_POSE_IGNORED_JOINTS,
   formatPoseRange,
   formatTargetPoseErrors,
   lastPhaseRow,
@@ -659,6 +660,11 @@ async function runFlow(signal) {
   let repeats = 0;
 
   await openPhaseLog();
+  if (TARGET_POSE_IGNORED_JOINTS.length) {
+    appendPlannerTaskLog(
+      `목표 자세 오차 계산에서 제외한 관절: ${TARGET_POSE_IGNORED_JOINTS.join(", ")}`
+    );
+  }
   for (;;) {
     const { openvla, phaseRows, resolved } = await detect(signal);
     const text = predictedPhaseText(openvla, phaseRows);

@@ -40,14 +40,25 @@ const TARGET_POSE_PARTS = [
   { label: "오른손", pattern: /_hand_r_/, group: "hands" },
 ];
 
-/** 목표 자세에 손 관절값이 들어 있는지. */
+/**
+ * 목표 자세 오차 계산에서 빼는 관절. 고장 나서 명령을 따라가지 못하는 관절을 넣는다
+ * (넣어 두면 그 관절 때문에 수렴·Task 종료가 막히지 않는다). 고치면 여기서 지운다.
+ * - idx32_hand_l_thumb_abad_joint: 왼손 엄지 고장 (명령 1.64 rad, 실측 0 rad 근처에 머문다).
+ */
+export const TARGET_POSE_IGNORED_JOINTS = ["idx32_hand_l_thumb_abad_joint"];
+
+const ignoredPoseJoints = new Set(TARGET_POSE_IGNORED_JOINTS);
+
+/** 목표 자세에 (오차를 보는) 손 관절값이 들어 있는지. */
 export function poseHasHandJoints(targetJoints) {
-  return Object.keys(targetJoints || {}).some((name) => /_hand_[lr]_/.test(name));
+  return Object.keys(targetJoints || {}).some(
+    (name) => /_hand_[lr]_/.test(name) && !ignoredPoseJoints.has(name)
+  );
 }
 
 /**
  * 목표 자세(Phase에 설정한 자세)와 지금 관절값의 부위별 오차: 그 부위 관절들의
- * |목표 − 현재| 합 (rad). 양쪽에 모두 값이 있는 관절만 센다.
+ * |목표 − 현재| 합 (rad). 양쪽에 모두 값이 있는 관절만 세고, TARGET_POSE_IGNORED_JOINTS 는 뺀다.
  * arms / hands 는 그 묶음에서 가장 큰 부위 오차이고, 비교할 관절이 없는 묶음은 null 이다.
  * 비교할 팔 관절이 하나도 없으면 전체가 null 이다 (손만으로는 수렴을 보지 않는다).
  * @returns {{ parts: { label: string, error: number }[], arms: number, hands: number | null } | null}
@@ -59,7 +70,7 @@ export function targetPoseErrors(targetJoints, positions) {
     let error = 0;
     let count = 0;
     for (const [name, target] of Object.entries(targetJoints || {})) {
-      if (!pattern.test(name)) continue;
+      if (!pattern.test(name) || ignoredPoseJoints.has(name)) continue;
       const now = positions?.[name];
       if (target == null || now == null) continue;
       const diff = Number(target) - Number(now);
