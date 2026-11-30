@@ -302,6 +302,8 @@ class JointSample(BaseModel):
 class JointsResponse(BaseModel):
     positions: dict[str, float]
     sample: list[JointSample]
+    # Real hand joints, only when asked for (?hands=1). Empty when they cannot be read.
+    hands: dict[str, float] = Field(default_factory=dict)
 
 
 class PlannerCheckModel(BaseModel):

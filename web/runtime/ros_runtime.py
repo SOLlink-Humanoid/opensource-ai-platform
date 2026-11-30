@@ -4,10 +4,51 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Any
 
-from shared.joint_names import ALL_MODEL_JOINTS
+from shared.joint_names import ALL_MODEL_JOINTS, LEFT_HAND_JOINTS, RIGHT_HAND_JOINTS
 
 _log = logging.getLogger(__name__)
+
+_HAND_JOINT_NAMES = frozenset(LEFT_HAND_JOINTS + RIGHT_HAND_JOINTS)
+# Same blocks and position keys the LeRobot runtime reads (adapters/robot/agibot_g2.py).
+_END_STATE_BLOCKS = ("left_end_state", "right_end_state")
+_END_STATE_POSITION_KEYS = ("motor_position", "position", "pos", "q")
+
+
+def _field(obj: Any, key: str) -> Any:
+    return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+
+
+def hand_positions_from_end_state(message: Any) -> dict[str, float]:
+    """Hand joint positions by name from a GDK ``get_end_state()`` message.
+
+    Each side's block carries ``names`` and a parallel list of states (``end_states``).
+    Joints that are not known hand joints, or have no numeric position, are left out.
+    """
+    positions: dict[str, float] = {}
+    if message is None:
+        return positions
+    for block_key in _END_STATE_BLOCKS:
+        block = _field(message, block_key)
+        if block is None:
+            continue
+        names = _field(block, "names") or []
+        items = _field(block, "end_states") or _field(block, "states") or []
+        for name, item in zip(names, items):
+            joint = str(name).strip()
+            if joint not in _HAND_JOINT_NAMES:
+                continue
+            for key in _END_STATE_POSITION_KEYS:
+                value = _field(item, key)
+                if value is None:
+                    continue
+                try:
+                    positions[joint] = float(value)
+                except (TypeError, ValueError):
+                    pass
+                break
+    return positions
 
 
 class MockRosRuntime:
@@ -29,6 +70,10 @@ class MockRosRuntime:
         del timeout_sec
         self.last_positions = dict(self._positions)
         return dict(self._positions)
+
+    def get_hand_positions(self) -> dict[str, float]:
+        """The mock robot has no hand feedback."""
+        return {}
 
     def apply_joint_targets(
         self,
@@ -101,6 +146,14 @@ class GdkRosRuntime:
         self.last_positions = dict(positions)
         self.last_error = None
         return dict(positions)
+
+    def get_hand_positions(self) -> dict[str, float]:
+        """Real hand joint positions. Read-only, and kept out of get_positions():
+        that map is also sent back as joint targets (stop_all_motion)."""
+        from .gdk_session import call_gdk, get_robot
+
+        robot = get_robot()
+        return hand_positions_from_end_state(call_gdk(robot.get_end_state))
 
     def apply_joint_targets(
         self,

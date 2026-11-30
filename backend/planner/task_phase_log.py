@@ -29,8 +29,8 @@ REAL = "real"
 OPENVLA = "openvla"
 
 # (line label, joints, value sources in order of preference).
-# Arms: the OpenVLA target joints. Everything else: the robot's real joints. The platform
-# cannot read the real hand joints, so the hands fall back to OpenVLA's hand output.
+# Arms: the OpenVLA target joints. Everything else: the robot's real joints. When the
+# robot does not report its hand joints, the hands fall back to OpenVLA's hand output.
 PART_LINES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("허리", BODY_JOINTS, (REAL,)),
     ("머리", HEAD_JOINTS, (REAL,)),

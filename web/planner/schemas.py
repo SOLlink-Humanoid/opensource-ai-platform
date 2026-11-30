@@ -208,8 +208,10 @@ class TaskFlowSettings(BaseModel):
     still_speed_rad_s: float = Field(0.012, ge=0.001, le=0.5)
     still_hold_sec: float = Field(1.0, ge=0.2, le=30.0)
     policy_min_run_sec: float = Field(3.0, ge=0.0, le=120.0)
-    # Per-arm sum of |target - current| at which OpenVLA detects once more.
+    # Per-arm sum of |phase pose - current| within which the arms count as converged.
     converge_error_rad: float = Field(1.0, ge=0.01, le=20.0)
+    # The same for each hand (sum over its joints); checked separately from the arms.
+    hand_converge_error_rad: float = Field(1.0, ge=0.01, le=20.0)
 
 
 class TaskPolicyRulesResponse(BaseModel):

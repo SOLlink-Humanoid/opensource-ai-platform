@@ -145,6 +145,8 @@ def routes(tmp_path):
     real = {}
     for part in ALL_PARTS[:4]:
         real.update(_joints(part, 0.25))
+    # Filled by a test to make the robot report its hand joints.
+    real_hands: dict[str, float] = {}
     app = FastAPI()
     register_planner_routes(
         app,
@@ -155,6 +157,7 @@ def routes(tmp_path):
         continuous_task_store=MagicMock(),
         pose_catalog=MagicMock(),
         current_joints=lambda: dict(real),
+        hand_joints=lambda: dict(real_hands),
         ros=MagicMock(),
         task_logs_dir=tmp_path / "task_logs",
     )
@@ -163,6 +166,7 @@ def routes(tmp_path):
         endpoints["/api/planner/task-logs/start"],
         endpoints["/api/planner/task-logs/phase"],
         tmp_path / "task_logs",
+        real_hands,
     )
 
 
@@ -174,7 +178,7 @@ def _openvla_joints():
 
 
 def test_routes_write_one_file_per_phase_in_the_run_folder(routes):
-    start, phase, logs_dir = routes
+    start, phase, logs_dir, _real_hands = routes
 
     run = start(TaskPhaseLogStartRequest(at="2026-11-16 20:17:28"))
     first = phase(
@@ -214,7 +218,7 @@ def test_routes_write_one_file_per_phase_in_the_run_folder(routes):
 
 
 def test_routes_reject_unknown_runs_phases_and_via_phases(routes):
-    start, phase, _logs_dir = routes
+    start, phase, _logs_dir, _real_hands = routes
     run = start(TaskPhaseLogStartRequest())
 
     with pytest.raises(HTTPException) as unknown_run:
@@ -227,3 +231,22 @@ def test_routes_reject_unknown_runs_phases_and_via_phases(routes):
     assert unknown_run.value.status_code == 404
     assert unknown_phase.value.status_code == 404
     assert via_phase.value.status_code == 400
+
+
+def test_hands_are_the_real_joints_when_the_robot_reports_them(routes):
+    start, phase, logs_dir, real_hands = routes
+    real_hands.update(_joints(LEFT_HAND_JOINTS + RIGHT_HAND_JOINTS, 0.75))
+    run = start(TaskPhaseLogStartRequest(at="2026-11-16 20:17:28"))
+
+    written = phase(
+        TaskPhaseLogPhaseRequest(
+            run=run.run, phase_id="p1", at="2026-11-16 20:17:28",
+            openvla_joints=_openvla_joints(),
+        )
+    )
+
+    text = (logs_dir / run.run / written.file).read_text(encoding="utf-8").splitlines()
+    assert text[6].split() == ["왼팔:"] + ["-1.5000000000000000"] * 7
+    assert text[8].split() == ["왼손:"] + ["0.7500000000000000"] * 10
+    assert text[9].split() == ["오른손:"] + ["0.7500000000000000"] * 10
+    assert written.missing == []

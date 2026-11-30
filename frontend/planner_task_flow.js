@@ -14,6 +14,7 @@ const TASK_FLOW_FIELDS = {
   still_hold_sec: [1.0, 0.2, 30],
   policy_min_run_sec: [3.0, 0, 120],
   converge_error_rad: [1.0, 0.01, 20],
+  hand_converge_error_rad: [1.0, 0.01, 20],
 };
 
 export const TASK_FLOW_FIELD_NAMES = Object.keys(TASK_FLOW_FIELDS);
@@ -28,20 +29,33 @@ export function normalizeTaskFlowSettings(raw) {
   return out;
 }
 
-/** 목표 자세 수렴을 보는 부위. 실제 관절값을 읽을 수 있는 것은 양팔뿐이다 (손은 읽지 못한다). */
-const TARGET_ARM_PARTS = [
-  ["왼팔", /_arm_l_/],
-  ["오른팔", /_arm_r_/],
+/**
+ * 목표 자세 수렴을 보는 부위. 팔과 손은 따로 본다: 팔은 converge_error_rad,
+ * 손은 hand_converge_error_rad 가 수렴 범위다.
+ */
+const TARGET_POSE_PARTS = [
+  { label: "왼팔", pattern: /_arm_l_/, group: "arms" },
+  { label: "오른팔", pattern: /_arm_r_/, group: "arms" },
+  { label: "왼손", pattern: /_hand_l_/, group: "hands" },
+  { label: "오른손", pattern: /_hand_r_/, group: "hands" },
 ];
 
+/** 목표 자세에 손 관절값이 들어 있는지. */
+export function poseHasHandJoints(targetJoints) {
+  return Object.keys(targetJoints || {}).some((name) => /_hand_[lr]_/.test(name));
+}
+
 /**
- * 목표 자세(Phase에 설정한 자세)와 지금 관절값의 팔별 오차: 그 팔 관절들의 |목표 − 현재| 합 (rad).
- * 양쪽에 모두 값이 있는 관절만 센다. 비교할 팔 관절이 하나도 없으면 null.
- * @returns {{ parts: { label: string, error: number }[], worst: number } | null}
+ * 목표 자세(Phase에 설정한 자세)와 지금 관절값의 부위별 오차: 그 부위 관절들의
+ * |목표 − 현재| 합 (rad). 양쪽에 모두 값이 있는 관절만 센다.
+ * arms / hands 는 그 묶음에서 가장 큰 부위 오차이고, 비교할 관절이 없는 묶음은 null 이다.
+ * 비교할 팔 관절이 하나도 없으면 전체가 null 이다 (손만으로는 수렴을 보지 않는다).
+ * @returns {{ parts: { label: string, error: number }[], arms: number, hands: number | null } | null}
  */
-export function armTargetErrors(targetJoints, positions) {
+export function targetPoseErrors(targetJoints, positions) {
   const parts = [];
-  for (const [label, pattern] of TARGET_ARM_PARTS) {
+  const worst = { arms: null, hands: null };
+  for (const { label, pattern, group } of TARGET_POSE_PARTS) {
     let error = 0;
     let count = 0;
     for (const [name, target] of Object.entries(targetJoints || {})) {
@@ -53,16 +67,31 @@ export function armTargetErrors(targetJoints, positions) {
       error += Math.abs(diff);
       count += 1;
     }
-    if (count) parts.push({ label, error });
+    if (!count) continue;
+    parts.push({ label, error });
+    worst[group] = worst[group] == null ? error : Math.max(worst[group], error);
   }
-  if (!parts.length) return null;
-  return { parts, worst: Math.max(...parts.map((part) => part.error)) };
+  if (worst.arms == null) return null;
+  return { parts, arms: worst.arms, hands: worst.hands };
 }
 
-/** "왼팔 0.04 · 오른팔 3.30 rad" */
-export function formatArmTargetErrors(errors) {
+/** 양팔이 팔 수렴 범위 안이고, 손을 비교할 수 있으면 양손도 손 수렴 범위 안인지. */
+export function poseWithinRange(errors, flow) {
+  if (!errors || errors.arms > flow.converge_error_rad) return false;
+  return errors.hands == null || errors.hands <= flow.hand_converge_error_rad;
+}
+
+/** "왼팔 0.04 · 오른팔 3.30 · 왼손 0.10 · 오른손 0.12 rad" */
+export function formatTargetPoseErrors(errors) {
   if (!errors) return "오차를 알 수 없음";
   return `${errors.parts.map((part) => `${part.label} ${part.error.toFixed(2)}`).join(" · ")} rad`;
+}
+
+/** "양팔 모두 1 rad · 양손 모두 0.5 rad 이하" (withHands 가 아니면 팔만). */
+export function formatPoseRange(flow, withHands) {
+  const arms = `양팔 모두 ${flow.converge_error_rad} rad`;
+  if (!withHands) return `${arms} 이하`;
+  return `${arms} · 양손 모두 ${flow.hand_converge_error_rad} rad 이하`;
 }
 
 /** Phase 연동 설정의 카드가 되는 정수 Phase (1.1 같은 경유 Phase 제외), 번호순. */

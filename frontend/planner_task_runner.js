@@ -1,8 +1,10 @@
 /**
  * Task 흐름: OpenVLA 탐지 → 현재 Phase 결정 → Phase가 바뀌었으면 그 Phase 카드의
  * 동작을 차례대로 실행 → 다시 탐지. Stop, 실패, 또는 마지막 Phase 완료까지 반복한다.
- * 다시 탐지하는 시점은 LeRobot 움직임이 거의 멎었을 때, 그리고 Policy 실행 중 양팔이
- * 목표 자세에 수렴했을 때다. 목표 자세는 OpenVLA가 출력한 다음 Phase에 설정한 자세이며
+ * 다시 탐지하는 시점은 LeRobot 움직임이 거의 멎었을 때, 그리고 Policy 실행 중 로봇이
+ * 목표 자세에 수렴했을 때다. 수렴은 팔과 손을 따로 본다: 양팔 각각의 관절 오차 합이 팔 수렴
+ * 범위 이하이고, 양손 각각의 관절 오차 합이 손 수렴 범위 이하여야 한다 (자세에 손 값이 없거나
+ * 로봇 손 관절값을 읽을 수 없으면 팔만 본다). 목표 자세는 OpenVLA가 출력한 다음 Phase에 설정한 자세이며
  * (OpenVLA가 추론한 관절값은 쓰지 않는다), 양팔이 수렴 범위 안에 있는 동안에는 OpenVLA가
  * 다른 Phase를 출력할 때까지 REDETECT_GAP_MS 간격으로 계속 탐지한다.
  * 완료: OpenVLA가 출력한 다음 Phase가 프로필의 마지막 Phase이고, 양팔이 그 Phase에 설정한
@@ -18,10 +20,13 @@ import {
   ruleInterruptsRunningPolicy,
 } from "./planner_task_actions.js";
 import {
-  armTargetErrors,
-  formatArmTargetErrors,
+  formatPoseRange,
+  formatTargetPoseErrors,
   lastPhaseRow,
+  poseHasHandJoints,
+  poseWithinRange,
   resolveTaskPhase,
+  targetPoseErrors,
   taskPhaseLabel,
 } from "./planner_task_flow.js";
 import { appendPlannerTaskLog } from "./planner_task_log.js";
@@ -64,6 +69,7 @@ let taskRun = idleTaskRun();
  * openvlaJoints: 마지막 OpenVLA 탐지의 목표 관절값 (Phase 로그에 쓴다).
  * phaseLog: 이 Task의 Phase 로그 { run: 로그 폴더 이름, logged: 이미 기록한 Phase id }.
  *   폴더를 만들지 못했으면 null 이고, 로그 없이 진행한다.
+ * handNoticed: 로봇 손 관절값을 읽을 수 없다고 이미 알렸는지 (Task마다 한 번).
  * finish: 프로필의 마지막 Phase와 그 자세 { key, row, label, joints | null, away }. 첫 탐지 때
  *   정한다 (undefined = 아직 정하지 않음, null = 마지막 Phase 없음). away 는 이 Task 동안
  *   양팔이 그 자세의 수렴 범위 밖에 있었던 적이 있는지다: 시작 자세와 마지막 Phase 자세가
@@ -82,6 +88,7 @@ function idleTaskRun() {
     openvlaJoints: null,
     phaseLog: null,
     finish: undefined,
+    handNoticed: false,
   };
 }
 
@@ -197,7 +204,7 @@ async function startPolicy(policyId, step, signal) {
   await deps.lerobotSessionStarted?.();
   throwIfAborted(signal);
   const before = await policyLiveState();
-  const startPositions = await readJointPositions();
+  const startState = await readJointState();
   const started = await deps.lerobotPolicyPlay(policyId, {
     silent: true,
     motionSpeed,
@@ -216,7 +223,7 @@ async function startPolicy(policyId, step, signal) {
     { level: "ok" }
   );
   taskRun.policyId = policyId;
-  armTargetWatch(startPositions);
+  armTargetWatch(startState);
   return {
     policyId,
     alreadyRunning: false,
@@ -345,38 +352,61 @@ async function ensureFinishPhase(phaseRows) {
   );
   run.finish = { key: String(row.id || ""), row, label, joints, away: false };
   if (!joints) return;
-  const limit = getPlannerTaskFlowSettings().converge_error_rad;
+  const flow = getPlannerTaskFlowSettings();
+  const range = formatPoseRange(flow, poseHasHandJoints(joints));
   appendPlannerTaskLog(
-    `마지막 Phase: ${label} — OpenVLA 다음 Phase가 이 Phase이고 양팔이 그 자세의 ` +
-      `${limit} rad 이내로 들어오면 Task를 종료합니다`
+    `마지막 Phase: ${label} — OpenVLA 다음 Phase가 이 Phase이고 그 자세와의 오차가 ` +
+      `${range}가 되면 Task를 종료합니다`
   );
+}
+
+/**
+ * 목표 자세와 지금 로봇 자세의 팔·손 오차. 자세에 손 값이 있는데 로봇 손 관절값을 읽지
+ * 못하면 손은 빼고 팔만 보며, 그 사실을 Task마다 한 번 알린다.
+ */
+function poseErrorsNow(target, state) {
+  const errors = targetPoseErrors(target, { ...state.positions, ...state.hands });
+  if (errors && errors.hands == null && !taskRun.handNoticed && poseHasHandJoints(target)) {
+    taskRun.handNoticed = true;
+    appendPlannerTaskLog(
+      "로봇의 손 관절값을 읽을 수 없어 손은 보지 않고 팔만 봅니다 — " +
+        "백엔드를 재시작했는지 확인하세요",
+      { level: "err" }
+    );
+  }
+  return errors;
 }
 
 /**
  * 실행 중인 Policy에 목표 자세 수렴 감시를 건다. 목표는 지금의 목표 Phase에 설정한 자세다.
  * 감시는 목표 Phase가 바뀌거나 Policy가 멈출 때까지 유지된다.
  */
-function armTargetWatch(startPositions) {
+function armTargetWatch(startState) {
   const goal = taskRun.goal;
   taskRun.targetWatch = null;
   taskRun.watchedGoalKey = goal?.key ?? "";
   if (!goal?.joints) return;
-  const errors = startPositions ? armTargetErrors(goal.joints, startPositions) : null;
-  if (startPositions && !errors) {
+  const errors = startState ? poseErrorsNow(goal.joints, startState) : null;
+  if (startState && !errors) {
     appendPlannerTaskLog(`${goal.label}에 설정한 자세에 팔 관절이 없어 목표 자세 수렴은 보지 않습니다`);
     return;
   }
   taskRun.targetWatch = {
     label: goal.label,
     target: goal.joints,
-    start: startPositions,
+    // 팔·손을 합친 시작 자세: Policy가 관절을 움직이기 시작했는지 볼 때 쓴다.
+    start: startState ? { ...startState.positions, ...startState.hands } : null,
     moved: false,
     hits: 0,
+    handWaitNoted: false,
   };
-  const limit = getPlannerTaskFlowSettings().converge_error_rad;
+  const range = formatPoseRange(
+    getPlannerTaskFlowSettings(),
+    errors ? errors.hands != null : poseHasHandJoints(goal.joints)
+  );
   appendPlannerTaskLog(
-    `목표 자세: ${goal.label} (지금 ${formatArmTargetErrors(errors)}) — ` +
-      `양팔 모두 ${limit} rad 이하인 동안 Phase가 바뀔 때까지 다시 탐지합니다`
+    `목표 자세: ${goal.label} (지금 ${formatTargetPoseErrors(errors)}) — ` +
+      `${range}인 동안 Phase가 바뀔 때까지 다시 탐지합니다`
   );
 }
 
@@ -384,7 +414,7 @@ function armTargetWatch(startPositions) {
 async function followGoalChange() {
   const goal = taskRun.goal;
   if (!taskRun.policyId || !goal || goal.key === taskRun.watchedGoalKey) return;
-  armTargetWatch(await readJointPositions());
+  armTargetWatch(await readJointState());
 }
 
 /** 방금 시작한 Policy가 실제로 명령을 내기 시작할 때까지 기다린다. */
@@ -418,12 +448,17 @@ function maxJointDelta(prev, next) {
   return max;
 }
 
-async function readJointPositions() {
+/**
+ * 로봇의 지금 관절값 { positions: 허리·머리·양팔, hands: 양손 }. 손을 읽지 못하면 hands 는
+ * 빈 객체다. 움직임 속도(정지 판정)는 positions 로만 본다. 읽지 못하면 null.
+ */
+async function readJointState() {
   try {
-    const body = await deps.api("/api/joints");
+    const body = await deps.api("/api/joints?hands=1");
     const positions = body?.positions;
     if (positions && typeof positions === "object" && Object.keys(positions).length) {
-      return positions;
+      const hands = body.hands && typeof body.hands === "object" ? body.hands : {};
+      return { positions, hands };
     }
   } catch {
     /* 아래에서 실패로 센다 */
@@ -431,14 +466,19 @@ async function readJointPositions() {
   return null;
 }
 
+async function readJointPositions() {
+  return (await readJointState())?.positions ?? null;
+}
+
 /**
  * 다음 탐지 시점까지 기다린다. 아래 중 먼저 오는 쪽으로 돌아온다.
  *  - 정지: 가장 빠른 관절의 속도가 기준보다 느린 상태가 유지 시간만큼 이어진다.
- *  - 수렴 (watchTarget 일 때만): 실행 중인 Policy가 관절을 움직였고, 양팔 각각의 목표 자세
- *    (목표 Phase에 설정한 자세) 오차가 수렴 범위 이하다. 범위 안에 있는 동안은 부를 때마다
- *    다시 일어나므로, 부르는 쪽이 minGapMs 로 탐지 간격을 둔다.
+ *  - 수렴 (watchTarget 일 때만): 실행 중인 Policy가 관절을 움직였고, 목표 자세(목표 Phase에
+ *    설정한 자세)와의 오차가 팔·손 모두 수렴 범위 이하다 (poseWithinRange). 범위 안에 있는
+ *    동안은 부를 때마다 다시 일어나므로, 부르는 쪽이 minGapMs 로 탐지 간격을 둔다.
  *  - 완료 (watchTarget 일 때만): 목표 Phase가 프로필의 마지막 Phase이고, 양팔이 이 Task 동안
- *    그 자세의 수렴 범위 밖에 있다가 범위 안으로 들어왔다. 기다리는 시간 없이 바로 돌아온다.
+ *    그 자세의 팔 수렴 범위 밖에 있은 적이 있으며, 지금 팔·손 모두 수렴 범위 안이다.
+ *    기다리는 시간 없이 바로 돌아온다.
  * gate 가 방금 시작한 Policy이면 명령이 나오기 시작하고 최소 실행 시간이 지난 뒤에만,
  * 아니면 minGapMs 가 지난 뒤에만 돌아온다.
  * @returns {Promise<{ reason: "still", speed: number } |
@@ -458,9 +498,10 @@ async function waitForRedetect(signal, { gate = null, minGapMs = 0, watchTarget 
   let failures = 0;
   for (;;) {
     throwIfAborted(signal);
-    const positions = await readJointPositions();
+    const state = await readJointState();
+    const positions = state?.positions;
     const now = Date.now();
-    if (!positions) {
+    if (!state) {
       failures += 1;
       if (failures >= JOINT_READ_FAIL_LIMIT) {
         throw new TaskFailure("로봇 관절 상태를 읽을 수 없습니다");
@@ -468,22 +509,36 @@ async function waitForRedetect(signal, { gate = null, minGapMs = 0, watchTarget 
     } else {
       failures = 0;
       const finish = taskRun.finish;
-      const finishErrors = finish?.joints ? armTargetErrors(finish.joints, positions) : null;
+      const finishErrors = finish?.joints ? poseErrorsNow(finish.joints, state) : null;
       if (finishErrors) {
-        if (finishErrors.worst > flow.converge_error_rad) {
+        if (finishErrors.arms > flow.converge_error_rad) {
           finish.away = true;
-        } else if (watchTarget && finish.away && taskRun.goal?.key === finish.key) {
+        } else if (
+          watchTarget &&
+          finish.away &&
+          taskRun.goal?.key === finish.key &&
+          poseWithinRange(finishErrors, flow)
+        ) {
           return { reason: "finished", errors: finishErrors, label: finish.label };
         }
       }
       const watch = watchTarget ? taskRun.targetWatch : null;
       if (watch) {
-        watch.start ??= positions;
-        watch.moved ||= maxJointDelta(watch.start, positions) >= TARGET_MOVE_MIN_RAD;
-        const errors = armTargetErrors(watch.target, positions);
-        if (watch.moved && now >= notBefore && errors && errors.worst <= flow.converge_error_rad) {
+        const joints = { ...positions, ...state.hands };
+        watch.start ??= joints;
+        watch.moved ||= maxJointDelta(watch.start, joints) >= TARGET_MOVE_MIN_RAD;
+        const errors = poseErrorsNow(watch.target, state);
+        if (watch.moved && now >= notBefore && poseWithinRange(errors, flow)) {
           watch.hits += 1;
           return { reason: "converged", errors, label: watch.label, first: watch.hits === 1 };
+        }
+        if (errors && errors.arms <= flow.converge_error_rad && !watch.handWaitNoted) {
+          // 팔은 범위 안인데 손이 아직 다르다: 목표마다 한 번 알린다 (손 범위를 정할 때 참고).
+          watch.handWaitNoted = true;
+          appendPlannerTaskLog(
+            `${watch.label} 자세: 팔은 수렴 범위 안, 손이 범위 밖 ` +
+              `(${formatTargetPoseErrors(errors)}) — 손까지 범위 안이 되면 다시 탐지합니다`
+          );
         }
       }
       if (prev && now - prevAt >= MIN_SPEED_SAMPLE_MS) {
@@ -656,7 +711,7 @@ async function runFlow(signal) {
     });
     if (wake.reason === "finished") {
       appendPlannerTaskLog(
-        `마지막 ${wake.label} 자세에 수렴 (${formatArmTargetErrors(wake.errors)}) — ` +
+        `마지막 ${wake.label} 자세에 수렴 (${formatTargetPoseErrors(wake.errors)}) — ` +
           "마지막 Phase까지 마쳤습니다",
         { level: "ok" }
       );
@@ -666,7 +721,7 @@ async function runFlow(signal) {
       return;
     }
     if (wake.reason === "converged") {
-      const errors = formatArmTargetErrors(wake.errors);
+      const errors = formatTargetPoseErrors(wake.errors);
       appendPlannerTaskLog(
         wake.first
           ? `${wake.label} 자세에 수렴 (${errors}) — OpenVLA가 다시 탐지합니다`

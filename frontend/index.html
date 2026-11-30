@@ -1054,14 +1054,25 @@
                           />
                         </label>
                         <label class="planner-task-rule-field">
-                          <span class="planner-sublabel">목표 자세 수렴 범위 (rad)</span>
+                          <span class="planner-sublabel">목표 자세 수렴 범위 — 팔 (rad)</span>
                           <input
                             type="number"
                             data-flow-field="converge_error_rad"
                             min="0.01"
                             max="20"
                             step="0.05"
-                            title="LeRobot Policy 실행 중, OpenVLA가 출력한 다음 Phase에 설정한 자세와 양팔 각각의 관절 오차 합이 이 값 이하인 동안 OpenVLA가 다른 Phase를 출력할 때까지 2초 간격으로 다시 탐지합니다. 다음 Phase가 마지막 Phase일 때 그 자세에 이 값 이하로 들어오면 Task를 종료합니다"
+                            title="OpenVLA가 출력한 다음 Phase에 설정한 자세와 로봇 실제 관절값의 오차: 양팔 각각 관절 7개의 오차 합이 이 값 이하여야 합니다. 팔과 손이 모두 범위 안인 동안 OpenVLA가 다른 Phase를 출력할 때까지 2초 간격으로 다시 탐지하고, 다음 Phase가 마지막 Phase이면 Task를 종료합니다"
+                          />
+                        </label>
+                        <label class="planner-task-rule-field">
+                          <span class="planner-sublabel">목표 자세 수렴 범위 — 손 (rad)</span>
+                          <input
+                            type="number"
+                            data-flow-field="hand_converge_error_rad"
+                            min="0.01"
+                            max="20"
+                            step="0.05"
+                            title="팔과 따로 봅니다: 양손 각각 관절 10개의 오차 합(설정한 자세의 손 값 − 로봇 실제 손 관절값)이 이 값 이하여야 수렴으로 봅니다. 설정한 자세에 손 값이 없거나 로봇 손 관절값을 읽을 수 없으면 팔만 봅니다"
                           />
                         </label>
                       </div>

@@ -82,6 +82,7 @@ def register_planner_routes(
     pose_catalog: PoseCatalog,
     current_joints: Callable[[], dict[str, float]],
     ros: Callable[[], Any],
+    hand_joints: Callable[[], dict[str, float]] = lambda: {},
     task_logs_dir: Path = TASK_LOGS_DIR,
 ) -> None:
     @app.get("/api/poses", response_model=PosesResponse)
@@ -485,7 +486,7 @@ def register_planner_routes(
                 number=number,
                 name=task_phase_log.phase_name_token(phase_row.get("description"), number),
                 when=task_phase_log.parse_client_time(request.at),
-                real=current_joints(),
+                real={**current_joints(), **hand_joints()},
                 openvla=request.openvla_joints,
                 name_width=task_phase_log.phase_name_width(tokens),
             )

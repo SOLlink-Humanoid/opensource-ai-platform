@@ -363,6 +363,16 @@ def create_app(
             cached = getattr(ros_rt, "last_positions", None)
             return dict(cached) if cached else {}
 
+    def _current_hand_joints() -> dict[str, float]:
+        """Real hand joint positions; empty when the robot does not report them."""
+        ros_rt = state.get("ros")
+        if ros_rt is None or not getattr(ros_rt, "ready", False):
+            return {}
+        try:
+            return ros_rt.get_hand_positions()  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001
+            return {}
+
     def _instruction_history_file() -> Path:
         return instruction_history_path(settings.openvla_root)
 
@@ -1215,14 +1225,18 @@ def create_app(
         )
 
     @app.get("/api/joints", response_model=JointsResponse)
-    def joints() -> JointsResponse:
+    def joints(hands: bool = False) -> JointsResponse:
         current = _current_joints()
         sample_names = list(ALL_MODEL_JOINTS[:8])
         sample = [
             JointSample(name=name, value=float(current.get(name, 0.0)))
             for name in sample_names
         ]
-        return JointsResponse(positions=current, sample=sample)
+        return JointsResponse(
+            positions=current,
+            sample=sample,
+            hands=_current_hand_joints() if hands else {},
+        )
 
     def _ros_runtime():
         ros_rt = state.get("ros")
@@ -1241,6 +1255,7 @@ def create_app(
         continuous_task_store=continuous_task_store,
         pose_catalog=pose_catalog,
         current_joints=_current_joints,
+        hand_joints=_current_hand_joints,
         ros=_ros_runtime,
     )
 

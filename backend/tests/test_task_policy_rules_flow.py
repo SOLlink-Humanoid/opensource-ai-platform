@@ -13,6 +13,7 @@ FLOW = {
     "still_hold_sec": 2.5,
     "policy_min_run_sec": 4.0,
     "converge_error_rad": 0.8,
+    "hand_converge_error_rad": 0.6,
 }
 
 
@@ -61,3 +62,12 @@ def test_converge_range_default_and_retired_interval_key():
     assert old.model_dump() == {**TaskFlowSettings().model_dump(), "still_hold_sec": 5.0}
     with pytest.raises(ValidationError):
         TaskFlowSettings(converge_error_rad=0)
+
+
+def test_hand_converge_range_is_separate_from_the_arm_range():
+    assert TaskFlowSettings().hand_converge_error_rad == 1.0
+    # Files saved before the hand range existed keep their arm range and get the default.
+    old = TaskFlowSettings.model_validate({"converge_error_rad": 0.5})
+    assert (old.converge_error_rad, old.hand_converge_error_rad) == (0.5, 1.0)
+    with pytest.raises(ValidationError):
+        TaskFlowSettings(hand_converge_error_rad=0)
