@@ -400,6 +400,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        log.info("Open Source AI Platform %s", __version__)
         camera = build_camera_service(
             settings.mock,
             topics_path=settings.topics_yaml,
@@ -1211,6 +1212,7 @@ def create_app(
             loaded_version = engine.loaded_version
         return DevProfileResponse(
             mode=_runtime_mode(settings, platform),
+            platform_version=__version__,
             config_file=str(cfg) if cfg else None,
             openvla_device=getattr(engine, "device", None) or settings.openvla_device,
             yolo_device=settings.yolo_device,

@@ -24,7 +24,10 @@
             height="36"
             alt=""
           />
-          <p class="app-brand-title">opensource AI platform</p>
+          <p class="app-brand-title">
+            opensource AI platform
+            <span id="app-brand-version" class="app-brand-version" hidden></span>
+          </p>
         </div>
       </header>
       <div class="layout">
@@ -40,8 +43,11 @@
           <a href="/dev" class="tab tab-dev" data-tab="dev">Configuration</a>
         </nav>
         <div class="sidebar-meta">
-          <div id="health-dot" class="health-dot" title="상태"></div>
-          <span id="health-text" class="health-text">—</span>
+          <div class="sidebar-meta-status">
+            <div id="health-dot" class="health-dot" title="상태"></div>
+            <span id="health-text" class="health-text">—</span>
+          </div>
+          <span id="app-version" class="app-version" title="Platform 버전">—</span>
         </div>
       </aside>
 

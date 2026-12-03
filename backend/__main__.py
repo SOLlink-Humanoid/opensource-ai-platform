@@ -50,6 +50,7 @@ isolate_venv_from_robot_pydeps()
 
 from web.config import Settings  # noqa: E402
 
+from backend import __version__  # noqa: E402
 from backend.app import create_app  # noqa: E402
 from backend.platform.settings import PlatformSettings  # noqa: E402
 
@@ -70,6 +71,7 @@ def main() -> None:
         level=args.log_level.upper(),
         format="%(asctime)s %(levelname)-7s %(name)s · %(message)s",
     )
+    logging.getLogger(__name__).info("Open Source AI Platform %s", __version__)
 
     if args.config:
         os.environ["OAP_CONFIG"] = args.config

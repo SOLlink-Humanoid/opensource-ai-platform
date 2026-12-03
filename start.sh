@@ -152,8 +152,11 @@ export TASK_PLANNER_PORT="$OAP_PORT"
 export TASK_PLANNER_HOST="$OAP_HOST"
 # YOLO_ENABLED / OPENVLA_ENABLED: config.yaml (apply_config_file). Shell default would block false.
 
+OAP_VERSION="$("$PYTHON" -c "import sys; sys.path.insert(0, '$SCRIPT_DIR'); from backend import __version__; print(__version__)" 2>/dev/null || echo "?")"
+
 echo "listen  : http://$OAP_HOST:$OAP_PORT"
 echo "runtime : $TASK_PLANNER_DIR"
 echo "python  : $PYTHON ($("$PYTHON" -V 2>&1))"
+echo "platform: $OAP_VERSION"
 
 exec "$PYTHON" -m backend "$@"

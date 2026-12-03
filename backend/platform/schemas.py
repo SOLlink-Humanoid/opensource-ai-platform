@@ -281,6 +281,7 @@ class LerobotState(BaseModel):
 
 class DevProfileResponse(BaseModel):
     mode: str
+    platform_version: str = ""
     config_file: str | None = None
     openvla_device: str | None = None
     yolo_device: str | None = None

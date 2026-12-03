@@ -96,6 +96,28 @@ const panelTitle = document.getElementById("panel-title");
 const frameBadge = document.getElementById("frame-badge");
 const healthDot = document.getElementById("health-dot");
 const healthText = document.getElementById("health-text");
+const appVersionEl = document.getElementById("app-version");
+const appBrandVersionEl = document.getElementById("app-brand-version");
+
+function formatPlatformVersion(version) {
+  const text = String(version || "").trim();
+  if (!text) return "";
+  return text.startsWith("v") ? text : `v${text}`;
+}
+
+function updatePlatformVersionLabel(version) {
+  const label = formatPlatformVersion(version);
+  if (appVersionEl) {
+    appVersionEl.textContent = label || "—";
+    appVersionEl.title = label
+      ? `Open Source AI Platform ${label}`
+      : "Platform 버전";
+  }
+  if (appBrandVersionEl) {
+    appBrandVersionEl.textContent = label;
+    appBrandVersionEl.hidden = !label;
+  }
+}
 
 sidebarToggle.addEventListener("click", () => {
   sidebar.classList.toggle("collapsed");
@@ -3112,6 +3134,7 @@ function renderDevProfile(profile) {
     {
       title: "실행 환경",
       rows: [
+        ["Platform", profile.platform_version ? formatPlatformVersion(profile.platform_version) : "—"],
         ["Mode", profile.mode],
         ["Config", profile.config_file],
         ["Camera", profile.camera_source],
@@ -4192,6 +4215,7 @@ async function bootstrap() {
     healthDot.classList.toggle("ok", health.ok);
     healthDot.classList.toggle("warn", !health.ok);
     healthText.textContent = health.mode || (health.mock ? "mock" : "live");
+    updatePlatformVersionLabel(health.version);
 
     const cams = await api("/api/cameras");
     cameraId = cams.default_camera_id || cams.cameras[0]?.id || null;
@@ -4226,6 +4250,7 @@ async function bootstrap() {
   } catch (err) {
     healthDot.classList.add("warn");
     healthText.textContent = "offline";
+    updatePlatformVersionLabel("");
     console.error(err);
   }
 }
