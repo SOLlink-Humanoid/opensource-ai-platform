@@ -41,10 +41,6 @@ from web.planner.schemas import (
     PartialWaistFileGroup,
     PartialWaistPoseInfo,
     PhasePoseJointsResponse,
-    TaskPhaseLogPhaseRequest,
-    TaskPhaseLogPhaseResponse,
-    TaskPhaseLogStartRequest,
-    TaskPhaseLogStartResponse,
     WaistJointsResponse,
     MovePartialWaistRequest,
 )
@@ -63,13 +59,9 @@ from web.planner.lerobot_live_gap import compute_lerobot_live_gap
 from ..lerobot import policy_run
 from web.runtime.joint_motion import JointMotionController
 
-from . import task_phase_log
 from .planner_board import build_phase_models
 
 log = logging.getLogger(__name__)
-
-TASK_LOGS_DIR = Path(__file__).resolve().parents[2] / "task_logs"
-
 
 def register_planner_routes(
     app: FastAPI,
@@ -82,8 +74,6 @@ def register_planner_routes(
     pose_catalog: PoseCatalog,
     current_joints: Callable[[], dict[str, float]],
     ros: Callable[[], Any],
-    hand_joints: Callable[[], dict[str, float]] = lambda: {},
-    task_logs_dir: Path = TASK_LOGS_DIR,
 ) -> None:
     @app.get("/api/poses", response_model=PosesResponse)
     def list_poses() -> PosesResponse:
@@ -442,59 +432,6 @@ def register_planner_routes(
             pose_name=str(phase_row.get("pose_name") or ""),
             joints=joints,
         )
-
-    def _main_phase_number(row: dict[str, Any]) -> int | None:
-        """The number of an integer phase (a Phase card); None for via-phases like 1.1."""
-        try:
-            number = float(row.get("number"))
-        except (TypeError, ValueError):
-            return None
-        return round(number) if abs(number - round(number)) < 0.001 else None
-
-    @app.post("/api/planner/task-logs/start", response_model=TaskPhaseLogStartResponse)
-    def task_phase_log_start(request: TaskPhaseLogStartRequest) -> TaskPhaseLogStartResponse:
-        """Create the log folder of a new Task run."""
-        try:
-            run_dir = task_phase_log.create_run_dir(
-                task_logs_dir, task_phase_log.parse_client_time(request.at)
-            )
-        except (OSError, RuntimeError) as exc:
-            raise HTTPException(
-                status_code=500, detail=f"로그 폴더를 만들 수 없습니다: {exc}"
-            ) from exc
-        return TaskPhaseLogStartResponse(run=run_dir.name, directory=str(run_dir))
-
-    @app.post("/api/planner/task-logs/phase", response_model=TaskPhaseLogPhaseResponse)
-    def task_phase_log_phase(request: TaskPhaseLogPhaseRequest) -> TaskPhaseLogPhaseResponse:
-        """Write the log file of the phase the Task has just entered."""
-        run_dir = task_phase_log.resolve_run_dir(task_logs_dir, request.run)
-        if run_dir is None:
-            raise HTTPException(status_code=404, detail="Phase 로그 폴더가 없습니다")
-        profile_name, phase_row = _phase_row(request.profile, request.phase_id.strip())
-        number = _main_phase_number(phase_row)
-        if number is None:
-            raise HTTPException(status_code=400, detail="정수 Phase만 기록합니다")
-        # Same name field width for every phase of the profile: all files share one layout.
-        tokens = [
-            task_phase_log.phase_name_token(row.get("description"), n)
-            for row in phase_store.phases_for(profile_name)
-            if (n := _main_phase_number(row)) is not None
-        ]
-        try:
-            path, missing = task_phase_log.write_phase_log(
-                run_dir,
-                number=number,
-                name=task_phase_log.phase_name_token(phase_row.get("description"), number),
-                when=task_phase_log.parse_client_time(request.at),
-                real={**current_joints(), **hand_joints()},
-                openvla=request.openvla_joints,
-                name_width=task_phase_log.phase_name_width(tokens),
-            )
-        except OSError as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Phase 로그를 쓸 수 없습니다: {exc}"
-            ) from exc
-        return TaskPhaseLogPhaseResponse(file=path.name, path=str(path), missing=missing)
 
     @app.get("/api/planner/waist-joints", response_model=WaistJointsResponse)
     def resolve_waist_joints(

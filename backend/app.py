@@ -1257,7 +1257,6 @@ def create_app(
         continuous_task_store=continuous_task_store,
         pose_catalog=pose_catalog,
         current_joints=_current_joints,
-        hand_joints=_current_hand_joints,
         ros=_ros_runtime,
     )
 

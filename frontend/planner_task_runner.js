@@ -67,9 +67,6 @@ let taskRun = idleTaskRun();
  * targetWatch: 실행 중인 Policy의 목표 자세 수렴 감시 (없으면 null).
  * watchedGoalKey: 수렴 감시를 마지막으로 건 목표 Phase. 목표가 바뀔 때만 새로 건다.
  * poseJoints: Phase id → 그 Phase에 설정한 자세의 관절값 (읽지 못했으면 null).
- * openvlaJoints: 마지막 OpenVLA 탐지의 목표 관절값 (Phase 로그에 쓴다).
- * phaseLog: 이 Task의 Phase 로그 { run: 로그 폴더 이름, logged: 이미 기록한 Phase id }.
- *   폴더를 만들지 못했으면 null 이고, 로그 없이 진행한다.
  * handNoticed: 로봇 손 관절값을 읽을 수 없다고 이미 알렸는지 (Task마다 한 번).
  * finish: 프로필의 마지막 Phase와 그 자세 { key, row, label, joints | null, away }. 첫 탐지 때
  *   정한다 (undefined = 아직 정하지 않음, null = 마지막 Phase 없음). away 는 이 Task 동안
@@ -86,8 +83,6 @@ function idleTaskRun() {
     targetWatch: null,
     watchedGoalKey: "",
     poseJoints: new Map(),
-    openvlaJoints: null,
-    phaseLog: null,
     finish: undefined,
     handNoticed: false,
   };
@@ -273,68 +268,6 @@ async function setGoalPhase(row) {
   const key = String(row.id || "");
   if (run.goal?.key === key) return;
   run.goal = { key, label: taskPhaseLabel(row), joints: await phasePoseJoints(row) };
-}
-
-/** 브라우저의 지금 시각 "YYYY-MM-DD HH:MM:SS". Phase 로그의 폴더·파일 이름과 Time stamp가 된다. */
-function localTimeText() {
-  const now = new Date();
-  const two = (n) => String(n).padStart(2, "0");
-  return (
-    `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())} ` +
-    `${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}`
-  );
-}
-
-function phaseLogErrorText(err) {
-  const why = String(err?.message || err);
-  return why === "Not Found" ? "Phase 로그 API 없음 — 백엔드를 재시작했는지 확인하세요" : why;
-}
-
-/** 이 Task의 Phase 로그 폴더를 새로 만든다. 실패해도 Task는 로그 없이 진행한다. */
-async function openPhaseLog() {
-  const run = taskRun;
-  try {
-    const body = await deps.apiPost("/api/planner/task-logs/start", { at: localTimeText() });
-    run.phaseLog = { run: String(body.run), logged: new Set() };
-    appendPlannerTaskLog(`Phase 로그 폴더: ${body.directory}`);
-  } catch (err) {
-    appendPlannerTaskLog(
-      `Phase 로그 폴더를 만들 수 없습니다 (${phaseLogErrorText(err)}) — 로그 없이 진행합니다`,
-      { level: "err" }
-    );
-  }
-}
-
-/**
- * 이 Phase의 로그 파일을 남긴다 (Task마다 Phase별로 한 번). 양팔은 마지막 OpenVLA 탐지의
- * 목표 관절값, 나머지는 백엔드가 그 순간 읽은 로봇 관절값이다. 실패해도 Task는 계속한다.
- */
-async function writePhaseLog(row) {
-  const run = taskRun;
-  const phaseId = String(row.id || "");
-  if (!run.phaseLog || run.phaseLog.logged.has(phaseId)) return;
-  run.phaseLog.logged.add(phaseId);
-  try {
-    const body = await deps.apiPost("/api/planner/task-logs/phase", {
-      run: run.phaseLog.run,
-      profile: deps.getOpenvlaInferenceProfileName?.() || "",
-      phase_id: phaseId,
-      at: localTimeText(),
-      openvla_joints: run.openvlaJoints || {},
-    });
-    const missing = Array.isArray(body.missing) ? body.missing : [];
-    appendPlannerTaskLog(
-      missing.length
-        ? `Phase 로그 저장: ${body.file} — 값을 얻지 못해 0으로 기록한 부위: ${missing.join(", ")}`
-        : `Phase 로그 저장: ${body.file}`,
-      { level: missing.length ? "err" : "info" }
-    );
-  } catch (err) {
-    appendPlannerTaskLog(
-      `Phase 로그 저장 실패 (${taskPhaseLabel(row)}): ${phaseLogErrorText(err)}`,
-      { level: "err" }
-    );
-  }
 }
 
 /** 첫 탐지 때 프로필의 마지막 Phase와 그 자세를 정해 둔다 (Task 완료 판정에 쓴다). */
@@ -570,7 +503,6 @@ async function detect(signal) {
   deps.renderPlannerAfterOpenvla?.(openvla);
   throwIfAborted(signal);
   if (openvla?.error) throw new TaskFailure(`OpenVLA 오류: ${openvla.error}`);
-  taskRun.openvlaJoints = openvla?.target_joints || null;
   const phaseRows = deps.getOpenvlaInferencePhaseRows?.() || [];
   await ensureFinishPhase(phaseRows);
   const resolved = resolveTaskPhase(openvla, phaseRows);
@@ -659,7 +591,6 @@ async function runFlow(signal) {
   let predictedText = null;
   let repeats = 0;
 
-  await openPhaseLog();
   if (TARGET_POSE_IGNORED_JOINTS.length) {
     appendPlannerTaskLog(
       `목표 자세 오차 계산에서 제외한 관절: ${TARGET_POSE_IGNORED_JOINTS.join(", ")}`
@@ -690,7 +621,6 @@ async function runFlow(signal) {
       if (resolved.current) {
         phaseLabel = taskPhaseLabel(resolved.current);
         appendPlannerTaskLog(`현재 Phase: ${from}${phaseLabel}`, { level: "ok" });
-        await writePhaseLog(resolved.current);
         throwIfAborted(signal);
         gate = await runPhaseActions(resolved.current, signal);
       } else {
@@ -721,8 +651,6 @@ async function runFlow(signal) {
           "마지막 Phase까지 마쳤습니다",
         { level: "ok" }
       );
-      // 수렴한 순간의 값이 남도록 로그를 먼저 쓴다 (요청 한 번, 실패해도 그대로 진행한다).
-      await writePhaseLog(taskRun.finish.row);
       await stopRunningPolicy(signal, "마지막 Phase 완료");
       return;
     }

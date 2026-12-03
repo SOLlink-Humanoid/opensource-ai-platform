@@ -124,35 +124,6 @@ class PhasePoseJointsResponse(BaseModel):
     joints: dict[str, float] = Field(default_factory=dict)
 
 
-class TaskPhaseLogStartRequest(BaseModel):
-    """Start the phase log of one Task run. ``at``: browser local time "YYYY-MM-DD HH:MM:SS"."""
-
-    at: str = ""
-
-
-class TaskPhaseLogStartResponse(BaseModel):
-    run: str
-    directory: str
-
-
-class TaskPhaseLogPhaseRequest(BaseModel):
-    """Write the log file of a phase the Task has just entered."""
-
-    run: str
-    profile: str = ""
-    phase_id: str
-    at: str = ""
-    # Target joints of the OpenVLA detection that put the Task in this phase.
-    openvla_joints: dict[str, float] = Field(default_factory=dict)
-
-
-class TaskPhaseLogPhaseResponse(BaseModel):
-    file: str
-    path: str
-    # Part labels (허리, 왼팔, …) that had joints with no value; those are written as 0.
-    missing: list[str] = Field(default_factory=list)
-
-
 class TaskActionStep(BaseModel):
     model_config = ConfigDict(extra="allow")
 
