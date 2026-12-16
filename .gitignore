@@ -18,4 +18,5 @@ models/
 python3.12.INFO
 python3.12.log.INFO.*
 config/openvla/instruction_history.json
+config/planner/task_policy_rules.json
 data/right_gripper_raw_inference_trace.txt
