@@ -76,6 +76,8 @@ class YoloTagRuleItemModel(BaseModel):
     kind: str
     text: str | None = None
     labels: list[str] = Field(default_factory=list)
+    container_labels: list[str] = Field(default_factory=list)
+    contained_labels: list[str] = Field(default_factory=list)
     x1: float | None = None
     y1: float | None = None
     x2: float | None = None

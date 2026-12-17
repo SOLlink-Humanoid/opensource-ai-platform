@@ -13,13 +13,21 @@ let yoloActiveTags = [];
 /** @type {{ class_id: number, name: string }[]} */
 let yoloTagClassOptions = [];
 
-const RULE_KIND_ORDER = ["class", "target", "region", "size", "orientation"];
+const RULE_KIND_ORDER = [
+  "class",
+  "target",
+  "region",
+  "size",
+  "orientation",
+  "object_overlap",
+];
 const RULE_KIND_LABELS = {
   class: "포함되는 이름",
   target: "탐지된 타겟",
   region: "탐지된 위치",
   size: "탐지된 크기",
   orientation: "탐지 방향",
+  object_overlap: "객체 겹침·포함",
 };
 
 function newYoloTagConditionId() {
@@ -119,7 +127,9 @@ function legacyToRuleItems(row) {
 function normalizeRuleItem(raw) {
   if (!raw || typeof raw !== "object") return null;
   const kind = String(raw.kind || "").toLowerCase();
-  if (!["class", "target", "region", "size", "orientation"].includes(kind)) return null;
+  if (!["class", "target", "region", "size", "orientation", "object_overlap"].includes(kind)) {
+    return null;
+  }
   const base = { id: String(raw.id || newRuleItemId()), kind };
   if (kind === "class") {
     return { ...base, text: String(raw.text || "").trim() };
@@ -145,6 +155,18 @@ function normalizeRuleItem(raw) {
     return {
       ...base,
       orientation: orient === "vertical" ? "vertical" : "horizontal",
+    };
+  }
+  if (kind === "object_overlap") {
+    const pick = (key) =>
+      Array.isArray(raw[key])
+        ? raw[key].map((x) => String(x || "").trim()).filter(Boolean)
+        : [];
+    return {
+      ...base,
+      container_labels: pick("container_labels"),
+      contained_labels: pick("contained_labels"),
+      min_overlap_pct: Number(raw.min_overlap_pct ?? 80),
     };
   }
   return {
@@ -222,6 +244,16 @@ function defaultRuleItem(kind) {
   if (kind === "orientation") {
     return { id, kind: "orientation", orientation: "horizontal", collapsed };
   }
+  if (kind === "object_overlap") {
+    return {
+      id,
+      kind: "object_overlap",
+      container_labels: [],
+      contained_labels: [],
+      min_overlap_pct: 80,
+      collapsed,
+    };
+  }
   return {
     id,
     kind: "size",
@@ -287,10 +319,42 @@ function intersectionArea(a, b) {
   return Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
 }
 
+function labelAllowed(label, allowed) {
+  const names = (allowed || []).map((x) => String(x || "").trim()).filter(Boolean);
+  if (!names.length) return true;
+  return names.includes(String(label || "").trim());
+}
+
+function overlapRuleSatisfied(detections, item) {
+  const containerLabels = item?.container_labels || [];
+  const containedLabels = item?.contained_labels || [];
+  const minPct = Math.min(100, Math.max(0, Number(item?.min_overlap_pct ?? 80)));
+  const rows = (detections || []).map((det, index) => ({ index, det }));
+  for (const outer of rows) {
+    const outerLabel = String(outer.det?.label || "");
+    if (!labelAllowed(outerLabel, containerLabels)) continue;
+    const outerXyxy = outer.det?.xyxy;
+    if (!Array.isArray(outerXyxy) || outerXyxy.length < 4) continue;
+    for (const inner of rows) {
+      if (inner.index === outer.index) continue;
+      const innerLabel = String(inner.det?.label || "");
+      if (!labelAllowed(innerLabel, containedLabels)) continue;
+      const innerXyxy = inner.det?.xyxy;
+      if (!Array.isArray(innerXyxy) || innerXyxy.length < 4) continue;
+      const innerArea = bboxArea(innerXyxy);
+      if (innerArea <= 0) continue;
+      const overlap = intersectionArea(innerXyxy, outerXyxy);
+      if ((overlap / innerArea) * 100 + 1e-9 >= minPct) return true;
+    }
+  }
+  return false;
+}
+
 function ruleItemMatches(detection, item) {
   const kind = String(item?.kind || "").toLowerCase();
   const label = String(detection?.label || "");
   const xyxy = detection?.xyxy;
+  if (kind === "object_overlap") return true;
   if (kind === "class") {
     const text = String(item.text || "").trim();
     if (!text) return true;
@@ -369,14 +433,28 @@ function effectiveRuleItems(cond) {
   return items;
 }
 
-function detectionMatchesCondition(detection, cond) {
-  const xyxy = detection?.xyxy;
-  if (!Array.isArray(xyxy) || xyxy.length < 4) return false;
+function conditionMatches(detections, cond) {
   const ruleItems = effectiveRuleItems(cond);
-  for (const item of ruleItems) {
-    if (!ruleItemMatches(detection, item)) return false;
+  const singleItems = ruleItems.filter((item) => String(item?.kind || "").toLowerCase() !== "object_overlap");
+  const overlapItems = ruleItems.filter((item) => String(item?.kind || "").toLowerCase() === "object_overlap");
+
+  let singleOk = false;
+  if (!singleItems.length) {
+    singleOk = true;
+  } else {
+    for (const det of detections || []) {
+      const xyxy = det?.xyxy;
+      if (!Array.isArray(xyxy) || xyxy.length < 4) continue;
+      if (singleItems.every((item) => ruleItemMatches(det, item))) {
+        singleOk = true;
+        break;
+      }
+    }
   }
-  return true;
+
+  const overlapOk =
+    !overlapItems.length || overlapItems.every((item) => overlapRuleSatisfied(detections, item));
+  return singleOk && overlapOk;
 }
 
 export function evaluateYoloTagConditions(detections, conditions) {
@@ -386,12 +464,9 @@ export function evaluateYoloTagConditions(detections, conditions) {
     if (!cond) continue;
     const tag = String(cond.tag_name || "").trim();
     if (!tag || seen.has(tag)) continue;
-    for (const det of detections || []) {
-      if (detectionMatchesCondition(det, cond)) {
-        active.push(tag);
-        seen.add(tag);
-        break;
-      }
+    if (conditionMatches(detections, cond)) {
+      active.push(tag);
+      seen.add(tag);
     }
   }
   return active;
@@ -439,6 +514,34 @@ function renderYoloTagActiveChips() {
 
 function ruleItemCollapsed(item) {
   return item?.collapsed !== false;
+}
+
+function buildYoloLabelCheckboxPicks(selected, cbClass) {
+  const picks = document.createElement("div");
+  picks.className = "yolo-tag-target-picks";
+  const selectedSet = new Set(selected || []);
+  if (!yoloTagClassOptions.length) {
+    const empty = document.createElement("span");
+    empty.className = "yolo-tag-target-empty";
+    empty.textContent = "모델 클래스 로딩 중…";
+    picks.appendChild(empty);
+    return picks;
+  }
+  for (const row of yoloTagClassOptions) {
+    const checkLabel = document.createElement("label");
+    checkLabel.className = "yolo-tag-target-check";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.className = cbClass;
+    cb.value = row.name;
+    cb.checked = selectedSet.has(row.name);
+    const name = document.createElement("span");
+    name.textContent = row.name;
+    checkLabel.appendChild(cb);
+    checkLabel.appendChild(name);
+    picks.appendChild(checkLabel);
+  }
+  return picks;
 }
 
 function buildRuleItemElement(condId, item) {
@@ -489,32 +592,48 @@ function buildRuleItemElement(condId, item) {
     input.value = item.text || "";
     body.appendChild(input);
   } else if (item.kind === "target") {
-    const picks = document.createElement("div");
-    picks.className = "yolo-tag-target-picks";
-    const selected = new Set(item.labels || []);
-    if (!yoloTagClassOptions.length) {
-      const empty = document.createElement("span");
-      empty.className = "yolo-tag-target-empty";
-      empty.textContent = "모델 클래스 로딩 중…";
-      picks.appendChild(empty);
-    } else {
-      for (const row of yoloTagClassOptions) {
-        const checkLabel = document.createElement("label");
-        checkLabel.className = "yolo-tag-target-check";
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.className = "yolo-tag-target-cb";
-        cb.value = row.name;
-        cb.checked = selected.has(row.name);
-        const name = document.createElement("span");
-        name.textContent = row.name;
-        checkLabel.appendChild(cb);
-        checkLabel.appendChild(name);
-        picks.appendChild(checkLabel);
-      }
-    }
-    body.appendChild(picks);
+    body.appendChild(buildYoloLabelCheckboxPicks(item.labels, "yolo-tag-target-cb"));
     body.classList.add("yolo-tag-rule-item-body--target");
+  } else if (item.kind === "object_overlap") {
+    body.classList.add("yolo-tag-rule-item-body--overlap");
+    const hint = document.createElement("p");
+    hint.className = "yolo-tag-overlap-hint";
+    hint.textContent =
+      "포함하는 객체와 포함되는 객체를 각각 복수 선택할 수 있습니다(OR). " +
+      "포함되는 객체 범위의 지정 비율 이상이 포함하는 객체와 겹치면 충족됩니다.";
+    body.appendChild(hint);
+
+    const containerLabel = document.createElement("div");
+    containerLabel.className = "yolo-tag-overlap-section-label";
+    containerLabel.textContent = "포함하는 객체";
+    body.appendChild(containerLabel);
+    body.appendChild(
+      buildYoloLabelCheckboxPicks(item.container_labels, "yolo-tag-overlap-container-cb")
+    );
+
+    const containedLabel = document.createElement("div");
+    containedLabel.className = "yolo-tag-overlap-section-label";
+    containedLabel.textContent = "포함되는 객체";
+    body.appendChild(containedLabel);
+    body.appendChild(
+      buildYoloLabelCheckboxPicks(item.contained_labels, "yolo-tag-overlap-contained-cb")
+    );
+
+    const pctLabel = document.createElement("label");
+    pctLabel.className = "yolo-tag-subfield";
+    const pctSpan = document.createElement("span");
+    pctSpan.className = "yolo-tag-subfield-label";
+    pctSpan.textContent = "포함되는 쪽 겹침 %";
+    const pctInput = document.createElement("input");
+    pctInput.type = "number";
+    pctInput.min = "0";
+    pctInput.max = "100";
+    pctInput.className = "yolo-tag-overlap-pct";
+    pctInput.dataset.field = "min_overlap_pct";
+    pctInput.value = String(item.min_overlap_pct ?? 80);
+    pctLabel.appendChild(pctSpan);
+    pctLabel.appendChild(pctInput);
+    body.appendChild(pctLabel);
   } else if (item.kind === "region") {
     for (const field of [
       { label: "x1", key: "x1", value: item.x1 },
@@ -706,6 +825,26 @@ function readRuleItemFromDom(block) {
       id,
       kind: "orientation",
       orientation: value === "vertical" ? "vertical" : "horizontal",
+    };
+  }
+  if (kind === "object_overlap") {
+    const readChecks = (selector) => {
+      const labels = [];
+      for (const cb of block.querySelectorAll(selector)) {
+        if (cb instanceof HTMLInputElement && cb.checked && cb.value) {
+          labels.push(cb.value);
+        }
+      }
+      return labels;
+    };
+    const pctInput = block.querySelector(".yolo-tag-overlap-pct");
+    return {
+      id,
+      kind: "object_overlap",
+      container_labels: readChecks(".yolo-tag-overlap-container-cb"),
+      contained_labels: readChecks(".yolo-tag-overlap-contained-cb"),
+      min_overlap_pct:
+        pctInput instanceof HTMLInputElement ? Number(pctInput.value) : 80,
     };
   }
   return null;

@@ -110,13 +110,78 @@ def _matches_orientation_item(xyxy: Sequence[float], item: Mapping[str, Any]) ->
     return height > width
 
 
+def _rule_item_kind(item: Mapping[str, Any]) -> str:
+    return str(item.get("kind") or "").strip().lower()
+
+
+def _label_allowed(label: str, allowed: Sequence[str]) -> bool:
+    names = [str(part or "").strip() for part in allowed if str(part or "").strip()]
+    if not names:
+        return True
+    return str(label or "").strip() in names
+
+
+def _overlap_labels(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for part in raw:
+        name = str(part or "").strip()
+        if name:
+            out.append(name)
+    return out
+
+
+def _overlap_rule_satisfied(
+    detections: Sequence[Mapping[str, Any]],
+    item: Mapping[str, Any],
+) -> bool:
+    """True when some container detection overlaps inner by min_overlap_pct of inner area."""
+    container_labels = _overlap_labels(item.get("container_labels"))
+    contained_labels = _overlap_labels(item.get("contained_labels"))
+    try:
+        min_pct = float(item.get("min_overlap_pct", 80))
+    except (TypeError, ValueError):
+        min_pct = 80.0
+    min_pct = min(100.0, max(0.0, min_pct))
+
+    indexed: list[tuple[int, Mapping[str, Any]]] = [
+        (i, det) for i, det in enumerate(detections) if isinstance(det, Mapping)
+    ]
+    for outer_i, outer in indexed:
+        outer_label = str(outer.get("label") or "")
+        if not _label_allowed(outer_label, container_labels):
+            continue
+        outer_xyxy = outer.get("xyxy")
+        if not isinstance(outer_xyxy, (list, tuple)) or len(outer_xyxy) < 4:
+            continue
+        for inner_i, inner in indexed:
+            if inner_i == outer_i:
+                continue
+            inner_label = str(inner.get("label") or "")
+            if not _label_allowed(inner_label, contained_labels):
+                continue
+            inner_xyxy = inner.get("xyxy")
+            if not isinstance(inner_xyxy, (list, tuple)) or len(inner_xyxy) < 4:
+                continue
+            inner_area = _bbox_area(inner_xyxy)
+            if inner_area <= 0:
+                continue
+            overlap = _intersection_area(inner_xyxy, outer_xyxy)
+            if overlap / inner_area * 100.0 + 1e-9 >= min_pct:
+                return True
+    return False
+
+
 def _rule_item_matches(
     detection: Mapping[str, Any],
     item: Mapping[str, Any],
 ) -> bool:
-    kind = str(item.get("kind") or "").strip().lower()
+    kind = _rule_item_kind(item)
     label = str(detection.get("label") or "")
     xyxy = detection.get("xyxy")
+    if kind == "object_overlap":
+        return True
     if kind == "class":
         return _matches_class_item(label, item)
     if kind == "target":
@@ -180,14 +245,41 @@ def detection_matches_condition(
     detection: Mapping[str, Any],
     condition: Mapping[str, Any],
 ) -> bool:
-    xyxy = detection.get("xyxy")
-    if not isinstance(xyxy, (list, tuple)) or len(xyxy) < 4:
-        return False
+    return condition_matches([detection], condition)
+
+
+def condition_matches(
+    detections: Sequence[Mapping[str, Any]],
+    condition: Mapping[str, Any],
+) -> bool:
     rule_items = _effective_rule_items(condition)
-    for item in rule_items:
-        if not _rule_item_matches(detection, item):
-            return False
-    return True
+    single_items = [
+        item for item in rule_items if _rule_item_kind(item) != "object_overlap"
+    ]
+    overlap_items = [
+        item for item in rule_items if _rule_item_kind(item) == "object_overlap"
+    ]
+
+    single_ok = False
+    if single_items:
+        for det in detections:
+            if not isinstance(det, Mapping):
+                continue
+            xyxy = det.get("xyxy")
+            if not isinstance(xyxy, (list, tuple)) or len(xyxy) < 4:
+                continue
+            if all(_rule_item_matches(det, item) for item in single_items):
+                single_ok = True
+                break
+    else:
+        single_ok = True
+
+    if not overlap_items:
+        return single_ok
+    overlap_ok = all(
+        _overlap_rule_satisfied(detections, item) for item in overlap_items
+    )
+    return single_ok and overlap_ok
 
 
 def evaluate_yolo_tag_conditions(
@@ -202,9 +294,7 @@ def evaluate_yolo_tag_conditions(
         tag = str(cond.get("tag_name") or "").strip()
         if not tag or tag in seen:
             continue
-        for det in detections:
-            if detection_matches_condition(det, cond):
-                active.append(tag)
-                seen.add(tag)
-                break
+        if condition_matches(detections, cond):
+            active.append(tag)
+            seen.add(tag)
     return active

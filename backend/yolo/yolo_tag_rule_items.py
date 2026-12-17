@@ -139,7 +139,7 @@ def clean_rule_items(raw: list[Any]) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         kind = str(item.get("kind") or "").strip().lower()
-        if kind not in {"class", "target", "region", "size", "orientation"}:
+        if kind not in {"class", "target", "region", "size", "orientation", "object_overlap"}:
             continue
         row_id = str(item.get("id") or f"rule-{index}-{_new_rule_id()}")
         if kind == "class":
@@ -192,4 +192,30 @@ def clean_rule_items(raw: list[Any]) -> list[dict[str, Any]]:
                         "orientation": orient,
                     }
                 )
+        elif kind == "object_overlap":
+            container_labels: list[str] = []
+            contained_labels: list[str] = []
+            for key, out in (
+                ("container_labels", container_labels),
+                ("contained_labels", contained_labels),
+            ):
+                raw_labels = item.get(key)
+                if isinstance(raw_labels, list):
+                    for part in raw_labels:
+                        label = str(part or "").strip()
+                        if label:
+                            out.append(label)
+            try:
+                min_overlap_pct = float(item.get("min_overlap_pct", 80))
+            except (TypeError, ValueError):
+                min_overlap_pct = 80.0
+            cleaned.append(
+                {
+                    "id": row_id,
+                    "kind": "object_overlap",
+                    "container_labels": container_labels,
+                    "contained_labels": contained_labels,
+                    "min_overlap_pct": min(100.0, max(0.0, min_overlap_pct)),
+                }
+            )
     return cleaned

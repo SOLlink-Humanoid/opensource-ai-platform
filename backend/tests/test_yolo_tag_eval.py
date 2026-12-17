@@ -1,4 +1,4 @@
-from backend.yolo.yolo_tag_eval import evaluate_yolo_tag_conditions
+from backend.yolo.yolo_tag_eval import condition_matches, evaluate_yolo_tag_conditions
 
 
 def test_orientation_kind_rule_item():
@@ -91,3 +91,40 @@ def test_region_overlap_percent():
         }
     ]
     assert evaluate_yolo_tag_conditions(detections, conditions) == ["in-corner"]
+
+
+def test_object_overlap_contained_area_percent():
+    detections = [
+        {"label": "white-box", "xyxy": [0, 0, 100, 100]},
+        {"label": "gray-parcel", "xyxy": [10, 10, 50, 50]},
+    ]
+    conditions = [
+        {
+            "tag_name": "parcel-in-box",
+            "rule_items": [
+                {
+                    "kind": "object_overlap",
+                    "container_labels": ["white-box", "navy-box"],
+                    "contained_labels": ["gray-parcel", "purple-parcel"],
+                    "min_overlap_pct": 80,
+                }
+            ],
+        }
+    ]
+    assert evaluate_yolo_tag_conditions(detections, conditions) == ["parcel-in-box"]
+
+
+def test_object_overlap_requires_threshold():
+    detections = [
+        {"label": "box", "xyxy": [0, 0, 100, 100]},
+        {"label": "parcel", "xyxy": [50, 50, 150, 150]},
+    ]
+    item = {
+        "kind": "object_overlap",
+        "container_labels": ["box"],
+        "contained_labels": ["parcel"],
+        "min_overlap_pct": 80,
+    }
+    assert not condition_matches(detections, {"rule_items": [item]})
+    item["min_overlap_pct"] = 20
+    assert condition_matches(detections, {"rule_items": [item]})
