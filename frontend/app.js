@@ -4286,6 +4286,7 @@ setPlannerTaskRunnerDeps({
     await applyOpenvlaSection(id);
     return Boolean(id) && openvlaSection === id && openvlaServerSection === id;
   },
+  getYoloActiveTags: () => getYoloActiveTags(),
 });
 initLerobotPolicyPanel();
 void restoreLerobotTaskSession();

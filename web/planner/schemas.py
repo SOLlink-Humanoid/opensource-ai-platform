@@ -124,6 +124,12 @@ class PhasePoseJointsResponse(BaseModel):
     joints: dict[str, float] = Field(default_factory=dict)
 
 
+class FullBodyPoseJointsResponse(BaseModel):
+    pose_file: str = ""
+    pose_name: str = ""
+    joints: dict[str, float] = Field(default_factory=dict)
+
+
 class TaskActionStep(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -183,6 +189,11 @@ class TaskFlowSettings(BaseModel):
     converge_error_rad: float = Field(1.0, ge=0.01, le=20.0)
     # The same for each hand (sum over its joints); checked separately from the arms.
     hand_converge_error_rad: float = Field(1.0, ge=0.01, le=20.0)
+    # Before redetecting after pose convergence, all listed YOLO tags must be active.
+    recovery_required_tags: list[str] = Field(default_factory=list)
+    recovery_pose_file: str = ""
+    recovery_pose_name: str = ""
+    recovery_speed: float = Field(0.05, ge=0.01, le=2.0)
 
 
 class TaskPolicyRulesResponse(BaseModel):

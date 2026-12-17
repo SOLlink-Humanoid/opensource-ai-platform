@@ -3102,6 +3102,26 @@ body.panel-col-split-dragging * {
   color: var(--accent);
 }
 
+.planner-task-recovery-hint {
+  margin: 0.35rem 0 0.75rem;
+}
+
+.planner-task-recovery-grid {
+  margin-bottom: 0.5rem;
+}
+
+.planner-task-recovery-tags {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 0.25rem;
+}
+
+.planner-task-recovery-tag-picks {
+  max-height: 10rem;
+  overflow: auto;
+}
+
 .planner-task-flow-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));

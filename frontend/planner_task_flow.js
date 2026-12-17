@@ -26,7 +26,39 @@ export function normalizeTaskFlowSettings(raw) {
     const n = value === "" || value == null ? NaN : Number(value);
     out[key] = Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
   }
+  out.recovery_pose_file = String(raw?.recovery_pose_file || "").trim();
+  out.recovery_pose_name = String(raw?.recovery_pose_name || "").trim();
+  const speed = Number(raw?.recovery_speed);
+  out.recovery_speed = Number.isFinite(speed) ? Math.min(2.0, Math.max(0.01, speed)) : 0.05;
+  const tagSet = new Set();
+  const rawTags = raw?.recovery_required_tags;
+  if (Array.isArray(rawTags)) {
+    for (const part of rawTags) {
+      const name = String(part || "").trim();
+      if (name) tagSet.add(name);
+    }
+  }
+  out.recovery_required_tags = [...tagSet];
   return out;
+}
+
+/** 리커버리 검사가 설정돼 있고, 필요한 YOLO 태그가 모두 활성인지. */
+export function recoveryGateSatisfied(flow, activeTags) {
+  const settings = normalizeTaskFlowSettings(flow);
+  const required = settings.recovery_required_tags;
+  if (!required.length) return true;
+  if (!settings.recovery_pose_file || !settings.recovery_pose_name) return true;
+  const active = new Set((activeTags || []).map((tag) => String(tag || "").trim()).filter(Boolean));
+  return required.every((tag) => active.has(tag));
+}
+
+export function recoveryConfigured(flow) {
+  const settings = normalizeTaskFlowSettings(flow);
+  return Boolean(
+    settings.recovery_required_tags.length &&
+      settings.recovery_pose_file &&
+      settings.recovery_pose_name
+  );
 }
 
 /**

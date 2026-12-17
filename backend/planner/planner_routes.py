@@ -41,6 +41,7 @@ from web.planner.schemas import (
     PartialWaistFileGroup,
     PartialWaistPoseInfo,
     PhasePoseJointsResponse,
+    FullBodyPoseJointsResponse,
     WaistJointsResponse,
     MovePartialWaistRequest,
 )
@@ -430,6 +431,21 @@ def register_planner_routes(
         return PhasePoseJointsResponse(
             phase_id=phase_key,
             pose_name=str(phase_row.get("pose_name") or ""),
+            joints=joints,
+        )
+
+    @app.get("/api/planner/full-body-pose-joints", response_model=FullBodyPoseJointsResponse)
+    def full_body_pose_joints(pose_file: str = "", pose_name: str = "") -> FullBodyPoseJointsResponse:
+        file_token = str(pose_file or "").strip()
+        name_token = str(pose_name or "").strip()
+        if not name_token:
+            raise HTTPException(status_code=400, detail="pose_name이 필요합니다")
+        joints = pose_catalog.joints_for(name_token, file=file_token or None)
+        if not joints:
+            raise HTTPException(status_code=404, detail="full body pose를 찾을 수 없습니다")
+        return FullBodyPoseJointsResponse(
+            pose_file=file_token,
+            pose_name=name_token,
             joints=joints,
         )
 

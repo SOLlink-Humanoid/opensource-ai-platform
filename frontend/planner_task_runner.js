@@ -26,6 +26,8 @@ import {
   lastPhaseRow,
   poseHasHandJoints,
   poseWithinRange,
+  recoveryConfigured,
+  recoveryGateSatisfied,
   resolveTaskPhase,
   targetPoseErrors,
   taskPhaseLabel,
@@ -38,6 +40,7 @@ import {
   getPlannerTaskFlowSettings,
   initPlannerTaskRulesCache,
   policyDisplayName,
+  setPlannerCurrentPhase,
   setPlannerRunningAction,
   setRuntimePhaseProfileForTask,
 } from "./planner_task_settings.js";
@@ -584,6 +587,82 @@ function predictedPhaseText(openvla, phaseRows) {
   return formatted && !formatted.error ? formatted.text : "";
 }
 
+function activeYoloTags() {
+  const tags = deps.getYoloActiveTags?.();
+  return Array.isArray(tags) ? tags : [];
+}
+
+async function fetchRecoveryPoseJoints(flow) {
+  const params = new URLSearchParams({
+    pose_file: flow.recovery_pose_file,
+    pose_name: flow.recovery_pose_name,
+  });
+  const body = await deps.api(`/api/planner/full-body-pose-joints?${params}`);
+  if (body?.joints && Object.keys(body.joints).length) return body.joints;
+  return null;
+}
+
+/**
+ * 수렴 후 YOLO 태그가 부족하면 리커버리 자세로 이동하고 OpenVLA로 Phase·동작을 다시 잡는다.
+ * @returns {Promise<boolean>} 리커버리 흐름을 탔으면 true
+ */
+async function maybeRecoverAfterConverge(signal) {
+  const flow = getPlannerTaskFlowSettings();
+  if (!recoveryConfigured(flow)) return false;
+  const tags = activeYoloTags();
+  if (recoveryGateSatisfied(flow, tags)) return false;
+
+  const required = flow.recovery_required_tags.join(", ") || "(없음)";
+  const active = tags.length ? tags.join(", ") : "(없음)";
+  appendPlannerTaskLog(
+    `수렴 후 YOLO 태그 미충족 (필요: ${required} / 활성: ${active}) — 리커버리 자세로 이동합니다`,
+    { level: "err" }
+  );
+  await stopRunningPolicy(signal, "리커버리");
+  throwIfAborted(signal);
+
+  const joints = await fetchRecoveryPoseJoints(flow);
+  if (!joints) {
+    throw new TaskFailure("리커버리 자세를 읽을 수 없습니다");
+  }
+  const res = await deps.apiPost("/api/motion/move", {
+    target_joints: joints,
+    speed: flow.recovery_speed,
+  });
+  if (!res?.ok) {
+    throw new TaskFailure(res?.message || "리커버리 자세 이동 실패");
+  }
+  appendPlannerTaskLog(
+    `리커버리 자세 도착 (${flow.recovery_pose_file} · ${flow.recovery_pose_name}) — OpenVLA로 Phase를 다시 판단합니다`,
+    { level: "ok" }
+  );
+
+  taskRun.targetWatch = null;
+  taskRun.policyId = "";
+  const { openvla, phaseRows, resolved } = await detect(signal);
+  const profile = deps.getOpenvlaInferenceProfileName?.() || "";
+  const nextKey = resolved.current ? String(resolved.current.id) : "";
+  setPlannerCurrentPhase(profile, nextKey);
+  const text = predictedPhaseText(openvla, phaseRows);
+  let gate = null;
+  if (resolved.current) {
+    appendPlannerTaskLog(`OpenVLA 재판단 — 현재 Phase: ${taskPhaseLabel(resolved.current)}`, { level: "ok" });
+    appendPlannerTaskLog(`OpenVLA 다음 Phase: ${text || "—"}`, { level: "info" });
+    gate = await runPhaseActions(resolved.current, signal);
+  } else {
+    appendPlannerTaskLog(
+      `OpenVLA 재판단 — 현재 Phase 없음 (다음 Phase: ${text || "—"})`,
+      { level: "info" }
+    );
+  }
+  return {
+    phaseKey: nextKey,
+    phaseLabel: resolved.current ? taskPhaseLabel(resolved.current) : "",
+    predictedText: text,
+    gate,
+  };
+}
+
 async function runFlow(signal) {
   /** undefined = 아직 탐지 전, "" = 현재 Phase 없음 */
   let phaseKey;
@@ -662,6 +741,15 @@ async function runFlow(signal) {
           : `${wake.label} 자세 수렴 범위 안 (${errors}) — 다시 탐지합니다`,
         { level: wake.first ? "ok" : "info" }
       );
+      const recovery = await maybeRecoverAfterConverge(signal);
+      if (recovery) {
+        phaseKey = recovery.phaseKey;
+        phaseLabel = recovery.phaseLabel;
+        predictedText = recovery.predictedText;
+        gate = recovery.gate;
+        repeats = 0;
+        continue;
+      }
     }
   }
 }

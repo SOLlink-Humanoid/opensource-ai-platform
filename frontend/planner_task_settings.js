@@ -33,6 +33,8 @@ let catalog = {
   policies: [],
   openvlaSections: [],
   partialWaist: [],
+  fullBodyPoseFiles: [],
+  yoloTagNames: [],
 };
 let saveTimer = null;
 let loaded = false;
@@ -352,10 +354,12 @@ function persistLocal(data) {
 function collectTaskDocFromDom() {
   commitTriggersToActiveEditProfile();
   const active = activeEditPhaseProfile || taskDoc.active_phase_profile;
+  const rawFlow = {};
+  for (const input of flowInputs()) rawFlow[input.dataset.flowField] = input.value;
   return {
     active_phase_profile: active,
     by_phase_profile: { ...taskDoc.by_phase_profile },
-    flow: normalizeTaskFlowSettings(taskDoc.flow),
+    flow: normalizeTaskFlowSettings({ ...rawFlow, ...readRecoveryFlowPatch() }),
   };
 }
 
@@ -786,13 +790,126 @@ function renderFlowInputs() {
   for (const input of flowInputs()) {
     input.value = String(flow[input.dataset.flowField]);
   }
+  renderRecoverySettings();
+}
+
+function recoveryFieldEls() {
+  return {
+    file: document.getElementById("planner-recovery-pose-file"),
+    name: document.getElementById("planner-recovery-pose-name"),
+    speed: document.querySelector("[data-recovery-field='speed']"),
+    tags: document.getElementById("planner-recovery-required-tags"),
+  };
+}
+
+function posesInRecoveryFile(fileName) {
+  const token = String(fileName || "").trim();
+  const group = (catalog.fullBodyPoseFiles || []).find((row) => row.file === token);
+  return group?.poses || [];
+}
+
+function renderRecoverySettings() {
+  const flow = getPlannerTaskFlowSettings();
+  const { file, name, speed, tags } = recoveryFieldEls();
+  if (file instanceof HTMLSelectElement) {
+    const prev = file.value;
+    file.innerHTML = "";
+    const blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = "(선택)";
+    file.appendChild(blank);
+    for (const group of catalog.fullBodyPoseFiles || []) {
+      const opt = document.createElement("option");
+      opt.value = group.file;
+      opt.textContent = group.file;
+      file.appendChild(opt);
+    }
+    file.value = flow.recovery_pose_file || prev || "";
+  }
+  if (name instanceof HTMLSelectElement) {
+    const selectedFile =
+      file instanceof HTMLSelectElement ? file.value : flow.recovery_pose_file;
+    name.innerHTML = "";
+    const blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = "(선택)";
+    name.appendChild(blank);
+    for (const pose of posesInRecoveryFile(selectedFile)) {
+      const opt = document.createElement("option");
+      opt.value = pose.name;
+      opt.textContent = pose.name;
+      name.appendChild(opt);
+    }
+    name.value = flow.recovery_pose_name || "";
+  }
+  if (speed instanceof HTMLInputElement) {
+    speed.value = String(flow.recovery_speed ?? 0.05);
+  }
+  if (tags instanceof HTMLElement) {
+    tags.innerHTML = "";
+    const selected = new Set(flow.recovery_required_tags || []);
+    const names = catalog.yoloTagNames || [];
+    if (!names.length) {
+      const empty = document.createElement("span");
+      empty.className = "yolo-tag-target-empty";
+      empty.textContent = "YOLO 태그 조건에 등록된 태그 이름이 없습니다.";
+      tags.appendChild(empty);
+    } else {
+      for (const tag of names) {
+        const checkLabel = document.createElement("label");
+        checkLabel.className = "yolo-tag-target-check";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.className = "planner-recovery-tag-cb";
+        cb.value = tag;
+        cb.checked = selected.has(tag);
+        const span = document.createElement("span");
+        span.textContent = tag;
+        checkLabel.appendChild(cb);
+        checkLabel.appendChild(span);
+        tags.appendChild(checkLabel);
+      }
+    }
+  }
+}
+
+function readRecoveryFlowPatch() {
+  const { file, name, speed, tags } = recoveryFieldEls();
+  const recovery_required_tags = [];
+  if (tags instanceof HTMLElement) {
+    for (const cb of tags.querySelectorAll(".planner-recovery-tag-cb")) {
+      if (cb instanceof HTMLInputElement && cb.checked && cb.value) {
+        recovery_required_tags.push(cb.value);
+      }
+    }
+  }
+  return {
+    recovery_pose_file: file instanceof HTMLSelectElement ? file.value.trim() : "",
+    recovery_pose_name: name instanceof HTMLSelectElement ? name.value.trim() : "",
+    recovery_speed: speed instanceof HTMLInputElement ? speed.value : "0.05",
+    recovery_required_tags,
+  };
 }
 
 function onFlowInputChange() {
   const raw = {};
   for (const input of flowInputs()) raw[input.dataset.flowField] = input.value;
-  taskDoc.flow = normalizeTaskFlowSettings(raw);
+  taskDoc.flow = normalizeTaskFlowSettings({ ...taskDoc.flow, ...raw, ...readRecoveryFlowPatch() });
   renderFlowInputs();
+  scheduleSave();
+}
+
+function onRecoveryChange(ev) {
+  taskDoc.flow = normalizeTaskFlowSettings({
+    ...taskDoc.flow,
+    ...readRecoveryFlowPatch(),
+  });
+  if (ev?.target?.dataset?.recoveryField === "pose_file") {
+    const { name } = recoveryFieldEls();
+    if (name instanceof HTMLSelectElement) name.value = "";
+    taskDoc.flow.recovery_pose_name = "";
+  }
+  renderRecoverySettings();
   scheduleSave();
 }
 
@@ -815,6 +932,21 @@ async function refreshCatalog() {
     plannerApi("/api/planner/partial-waist-poses").then((data) => {
       catalog.partialWaist = data.files || [];
     }),
+    plannerApi("/api/poses").then((data) => {
+      catalog.fullBodyPoseFiles = data.files || [];
+    }),
+    plannerApi("/api/yolo/config")
+      .then((data) => {
+        const names = new Set();
+        for (const row of data?.tag_conditions || []) {
+          const tag = String(row?.tag_name || "").trim();
+          if (tag) names.add(tag);
+        }
+        catalog.yoloTagNames = [...names].sort((a, b) => a.localeCompare(b));
+      })
+      .catch(() => {
+        catalog.yoloTagNames = [];
+      }),
   ];
   await Promise.all(tasks);
 }
@@ -921,6 +1053,16 @@ export function initPlannerTaskSettings() {
     if (input.dataset.bound === "1") continue;
     input.dataset.bound = "1";
     input.addEventListener("change", onFlowInputChange);
+  }
+  const recoveryCard = document.querySelector(".planner-task-recovery-grid");
+  if (recoveryCard && recoveryCard.dataset.bound !== "1") {
+    recoveryCard.dataset.bound = "1";
+    recoveryCard.addEventListener("change", onRecoveryChange);
+  }
+  const recoveryTags = document.getElementById("planner-recovery-required-tags");
+  if (recoveryTags && recoveryTags.dataset.bound !== "1") {
+    recoveryTags.dataset.bound = "1";
+    recoveryTags.addEventListener("change", onRecoveryChange);
   }
   renderFlowInputs();
 }

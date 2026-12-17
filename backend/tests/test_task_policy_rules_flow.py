@@ -50,7 +50,8 @@ def test_replacing_flat_rules_keeps_flow(tmp_path):
 
 def test_save_request_flow_is_optional_and_range_checked():
     assert SaveTaskPolicyRulesRequest(by_phase_profile={}).flow is None
-    assert SaveTaskPolicyRulesRequest(by_phase_profile={}, flow=FLOW).flow.model_dump() == FLOW
+    dumped = SaveTaskPolicyRulesRequest(by_phase_profile={}, flow=FLOW).flow.model_dump()
+    assert {key: dumped[key] for key in FLOW} == FLOW
     with pytest.raises(ValidationError):
         SaveTaskPolicyRulesRequest(by_phase_profile={}, flow={**FLOW, "still_hold_sec": 0})
 
@@ -71,3 +72,17 @@ def test_hand_converge_range_is_separate_from_the_arm_range():
     assert (old.converge_error_rad, old.hand_converge_error_rad) == (0.5, 1.0)
     with pytest.raises(ValidationError):
         TaskFlowSettings(hand_converge_error_rad=0)
+
+
+def test_recovery_fields_round_trip_in_flow():
+    payload = {
+        **FLOW,
+        "recovery_required_tags": ["box-ok", "parcel-in"],
+        "recovery_pose_file": "small-box-full-poese.json",
+        "recovery_pose_name": "start (small/1)",
+        "recovery_speed": 0.08,
+    }
+    parsed = TaskFlowSettings.model_validate(payload)
+    assert parsed.recovery_required_tags == ["box-ok", "parcel-in"]
+    assert parsed.recovery_pose_name.startswith("start")
+    assert parsed.recovery_speed == 0.08
