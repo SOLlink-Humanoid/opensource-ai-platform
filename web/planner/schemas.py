@@ -239,6 +239,26 @@ class SaveContinuousTasksRequest(BaseModel):
     profiles: list[ContinuousTaskProfile] = Field(default_factory=list)
 
 
+class TaskRunLogSessionRequest(BaseModel):
+    profile: str = ""
+
+
+class TaskRunLogSessionResponse(BaseModel):
+    session_id: str
+    file: str
+
+
+class TaskRunLogAppendRequest(BaseModel):
+    session_id: str
+    line: str = ""
+
+
+class TaskRunLogFinishRequest(BaseModel):
+    session_id: str
+    outcome: str
+    detail: str = ""
+
+
 class LerobotChunkCheckRequest(BaseModel):
     action_chunk: list[list[float]] = Field(default_factory=list)
     openvla_target_joints: dict[str, float] = Field(default_factory=dict)

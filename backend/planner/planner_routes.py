@@ -33,6 +33,10 @@ from web.planner.schemas import (
     TaskPhaseProfileTriggers,
     TaskPolicyRule,
     TaskPolicyRulesResponse,
+    TaskRunLogAppendRequest,
+    TaskRunLogFinishRequest,
+    TaskRunLogSessionRequest,
+    TaskRunLogSessionResponse,
     LerobotChunkCheckRequest,
     LerobotChunkCheckResponse,
     LerobotLiveGapRequest,
@@ -45,6 +49,7 @@ from web.planner.schemas import (
     WaistJointsResponse,
     MovePartialWaistRequest,
 )
+from .task_run_log import append_line, create_session, finish_session
 from shared.joint_names import BODY_JOINTS
 from web.planner.partial_pose_catalog import (
     list_waist_pose_catalog,
@@ -590,6 +595,41 @@ def register_planner_routes(
             active_profile_id=request.active_profile_id,
             profiles=request.profiles,
         )
+
+    @app.post("/api/planner/task-run-log/session", response_model=TaskRunLogSessionResponse)
+    def start_task_run_log(
+        request: TaskRunLogSessionRequest | None = None,
+    ) -> TaskRunLogSessionResponse:
+        profile = str((request.profile if request else "") or "")
+        try:
+            session_id, path = create_session(profile=profile)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return TaskRunLogSessionResponse(session_id=session_id, file=str(path))
+
+    @app.post("/api/planner/task-run-log/append")
+    def append_task_run_log(body: TaskRunLogAppendRequest) -> dict[str, bool]:
+        try:
+            append_line(body.session_id, body.line)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return {"ok": True}
+
+    @app.post("/api/planner/task-run-log/finish")
+    def finish_task_run_log(body: TaskRunLogFinishRequest) -> dict[str, str]:
+        try:
+            path = finish_session(
+                body.session_id, outcome=body.outcome, detail=body.detail
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return {"ok": True, "file": str(path)}
 
     @app.post(
         "/api/planner/lerobot-chunk-check",

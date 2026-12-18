@@ -26,6 +26,7 @@ import {
   initPlannerTaskRulesCache,
   initPlannerTaskSettings,
   onPlannerSettingsPaneOpen,
+  policyDisplayName,
   setPlannerTaskSettingsDeps,
   syncPlannerPolicyCatalog,
 } from "./planner_task_settings.js";
@@ -4287,6 +4288,7 @@ setPlannerTaskRunnerDeps({
     return Boolean(id) && openvlaSection === id && openvlaServerSection === id;
   },
   getYoloActiveTags: () => getYoloActiveTags(),
+  policyDisplayName: (policyId) => policyDisplayName(policyId),
   getOpenvlaAdapterTagsForPhaseRule: (rule) => {
     const tags = new Set();
     for (const step of rule?.actions || []) {

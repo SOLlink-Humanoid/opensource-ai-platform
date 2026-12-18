@@ -35,6 +35,12 @@ import {
   targetPoseErrors,
   taskPhaseLabel,
 } from "./planner_task_flow.js";
+import {
+  finishTaskFileLog,
+  logTaskFileOpenvlaInfer,
+  logTaskFilePhaseActions,
+  startTaskFileLog,
+} from "./planner_task_file_log.js";
 import { appendPlannerTaskLog } from "./planner_task_log.js";
 import { findPhaseCard } from "./planner_task_match.js";
 import {
@@ -516,6 +522,12 @@ async function detect(signal) {
     await setGoalPhase(resolved.predictedRow);
     throwIfAborted(signal);
   }
+  await logTaskFileOpenvlaInfer(deps.apiPost, {
+    openvla,
+    phaseRows,
+    resolved,
+    policyLabelFn: deps.policyDisplayName,
+  });
   return { openvla, phaseRows, resolved };
 }
 
@@ -570,8 +582,10 @@ async function runPhaseActions(phase, signal) {
   const rule = findPhaseCard(getEffectivePlannerRules(), phase.id);
   if (!rule || !ruleHasRunnableActions(rule)) {
     appendPlannerTaskLog(`${taskPhaseLabel(phase)} — 설정된 동작 없음 (지금 상태 유지)`);
+    await logTaskFilePhaseActions(deps.apiPost, phase, rule, deps.policyDisplayName);
     return null;
   }
+  await logTaskFilePhaseActions(deps.apiPost, phase, rule, deps.policyDisplayName);
   if (ruleInterruptsRunningPolicy(rule)) {
     // 허리 이동·Adapter 변경이 있는 카드: 실행 중인 Policy를 바로 멈추고 시작한다.
     await stopRunningPolicy(signal, "이 Phase의 동작 실행 전");
@@ -786,7 +800,9 @@ export async function runPlannerTaskFlow() {
   let completed = false;
   try {
     await initPlannerTaskRulesCache();
-    setRuntimePhaseProfileForTask(deps.getOpenvlaInferenceProfileName?.() || "");
+    const profile = deps.getOpenvlaInferenceProfileName?.() || "";
+    setRuntimePhaseProfileForTask(profile);
+    await startTaskFileLog(deps.apiPost, { profile });
     await runFlow(abort.signal);
     completed = true;
   } catch (err) {
@@ -805,5 +821,9 @@ export async function runPlannerTaskFlow() {
     await deps.lerobotPolicyLoad?.();
   }
   const aborted = abort.signal.aborted;
+  let outcome = "failed";
+  if (aborted) outcome = "stopped";
+  else if (completed && !failure) outcome = "completed";
+  await finishTaskFileLog(deps.apiPost, outcome, failure || "");
   return { aborted, failure, completed: completed && !aborted };
 }
