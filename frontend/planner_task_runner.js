@@ -2,7 +2,9 @@
  * Task 흐름: OpenVLA 탐지 → 현재 Phase 결정 → Phase가 바뀌었으면 그 Phase 카드의
  * 동작을 차례대로 실행 → 다시 탐지. Stop, 실패, 또는 마지막 Phase 완료까지 반복한다.
  * 다시 탐지하는 시점은 LeRobot 움직임이 거의 멎었을 때, 그리고 Policy 실행 중 로봇이
- * 목표 자세에 수렴했을 때다. 수렴은 팔과 손을 따로 본다: 양팔 각각의 관절 오차 합이 팔 수렴
+ * 목표 자세에 수렴했을 때다. 수렴 후 OpenVLA로 다음 Phase를 보기 전에는 활성 YOLO 태그 중
+ * 현재 Phase·다음 Phase에 설정한 전환 태그가 하나도 없으면 리커버리 자세와 OpenVLA 재판단을 한다.
+ * 수렴은 팔과 손을 따로 본다: 양팔 각각의 관절 오차 합이 팔 수렴
  * 범위 이하이고, 양손 각각의 관절 오차 합이 손 수렴 범위 이하여야 한다 (자세에 손 값이 없거나
  * 로봇 손 관절값을 읽을 수 없으면 팔만 본다). 목표 자세는 OpenVLA가 출력한 다음 Phase에 설정한 자세이며
  * (OpenVLA가 추론한 관절값은 쓰지 않는다), 양팔이 수렴 범위 안에 있는 동안에는 OpenVLA가
@@ -26,8 +28,9 @@ import {
   lastPhaseRow,
   poseHasHandJoints,
   poseWithinRange,
+  advanceTagNamesForNextPhase,
+  phaseAdvanceYoloGateSatisfied,
   recoveryConfigured,
-  recoveryGateSatisfied,
   resolveTaskPhase,
   targetPoseErrors,
   taskPhaseLabel,
@@ -606,16 +609,29 @@ async function fetchRecoveryPoseJoints(flow) {
  * 수렴 후 YOLO 태그가 부족하면 리커버리 자세로 이동하고 OpenVLA로 Phase·동작을 다시 잡는다.
  * @returns {Promise<boolean>} 리커버리 흐름을 탔으면 true
  */
-async function maybeRecoverAfterConverge(signal) {
+async function maybeRecoverAfterConverge(signal, { phaseKey }) {
   const flow = getPlannerTaskFlowSettings();
   if (!recoveryConfigured(flow)) return false;
-  const tags = activeYoloTags();
-  if (recoveryGateSatisfied(flow, tags)) return false;
 
-  const required = flow.recovery_required_tags.join(", ") || "(없음)";
+  const rules = getEffectivePlannerRules();
+  const currentRule = findPhaseCard(rules, phaseKey);
+  const goalKey = taskRun.goal?.key || "";
+  const goalRule = findPhaseCard(rules, goalKey);
+  const sectionAdapterTags = deps.getOpenvlaAdapterTagsForPhaseRule?.(currentRule) || [];
+  const advanceTags = advanceTagNamesForNextPhase({
+    currentRule,
+    goalRule,
+    sectionAdapterTags,
+    flow,
+  });
+  const tags = activeYoloTags();
+  if (phaseAdvanceYoloGateSatisfied({ advanceTags, activeTags: tags })) return false;
+
+  const required = advanceTags.length ? advanceTags.join(", ") : "(조건 없음 — 검사 생략)";
   const active = tags.length ? tags.join(", ") : "(없음)";
   appendPlannerTaskLog(
-    `수렴 후 YOLO 태그 미충족 (필요: ${required} / 활성: ${active}) — 리커버리 자세로 이동합니다`,
+    `수렴 후 다음 Phase 전환용 YOLO 태그 없음 (기대 태그 중 활성: ${required} / 활성 태그: ${active}) — ` +
+      "리커버리 자세로 이동합니다",
     { level: "err" }
   );
   await stopRunningPolicy(signal, "리커버리");
@@ -741,7 +757,7 @@ async function runFlow(signal) {
           : `${wake.label} 자세 수렴 범위 안 (${errors}) — 다시 탐지합니다`,
         { level: wake.first ? "ok" : "info" }
       );
-      const recovery = await maybeRecoverAfterConverge(signal);
+      const recovery = await maybeRecoverAfterConverge(signal, { phaseKey });
       if (recovery) {
         phaseKey = recovery.phaseKey;
         phaseLabel = recovery.phaseLabel;

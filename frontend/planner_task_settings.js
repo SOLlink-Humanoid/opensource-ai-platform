@@ -265,6 +265,19 @@ function appendOption(select, value, label, { disabled = false, selected = false
   select.appendChild(opt);
 }
 
+function fillYoloTagSelect(select, tagName) {
+  select.innerHTML = "";
+  const value = String(tagName || "").trim();
+  appendOption(select, "", "없음 (자세 수렴만)", { selected: value === "" });
+  const items = [...(catalog.yoloTagNames || [])].sort((a, b) => a.localeCompare(b, "ko"));
+  for (const name of items) {
+    appendOption(select, name, name, { selected: value === name });
+  }
+  if (value && !items.includes(value)) {
+    appendOption(select, value, `${value} (저장됨)`, { selected: true });
+  }
+}
+
 function fillPolicySelect(select, policyId) {
   select.innerHTML = "";
   appendOption(select, "", "Policy 선택…", { selected: policyId === "" });
@@ -323,10 +336,13 @@ function triggerFromRowEl(rowEl) {
   }
   const phaseId = rowEl.dataset.phaseId || rowEl.dataset.ruleId || "";
   const profileName = activeEditPhaseProfile || taskDoc.active_phase_profile;
+  const endYolo =
+    rowEl.querySelector('[data-field="end_yolo_tag"]')?.value?.trim() ?? "";
   const partial = normalizeTrigger({
     id: phaseId,
     phase_id: phaseId,
     actions,
+    end_yolo_tag: endYolo,
   });
   const phase = openvlaPhaseRowsForProfile(profileName).find((p) => String(p.id) === phaseId);
   if (phase) return bindStepToOpenvlaPhase(partial, profileName, phase);
@@ -672,6 +688,14 @@ function buildPhaseCardRow(phase, rule) {
   title.textContent = phaseCardTitle(phase);
   head.append(title);
 
+  const endYoloSel = document.createElement("select");
+  endYoloSel.dataset.field = "end_yolo_tag";
+  endYoloSel.className = "planner-task-rule-policy";
+  fillYoloTagSelect(endYoloSel, trigger.end_yolo_tag || "");
+  endYoloSel.addEventListener("change", scheduleSave);
+  const endYoloField = mkField("다음 Phase 전 YOLO 태그", endYoloSel);
+  endYoloField.classList.add("planner-task-rule-end-yolo");
+
   const actList = document.createElement("ul");
   actList.className = "planner-task-action-list planner-task-act-list";
   const actions = trigger.actions || [];
@@ -705,7 +729,7 @@ function buildPhaseCardRow(phase, rule) {
 
   const body = document.createElement("div");
   body.className = "planner-task-rule-body";
-  body.append(actSection);
+  body.append(endYoloField, actSection);
 
   li.append(head, body);
   return li;

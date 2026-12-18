@@ -4287,6 +4287,19 @@ setPlannerTaskRunnerDeps({
     return Boolean(id) && openvlaSection === id && openvlaServerSection === id;
   },
   getYoloActiveTags: () => getYoloActiveTags(),
+  getOpenvlaAdapterTagsForPhaseRule: (rule) => {
+    const tags = new Set();
+    for (const step of rule?.actions || []) {
+      if (String(step?.kind || "") !== "openvla_adapter") continue;
+      const section = String(step?.section || "").trim();
+      if (!section) continue;
+      for (const tag of openvlaAdapterTagsFor(section)) {
+        const name = String(tag || "").trim();
+        if (name) tags.add(name);
+      }
+    }
+    return [...tags];
+  },
 });
 initLerobotPolicyPanel();
 void restoreLerobotTaskSession();

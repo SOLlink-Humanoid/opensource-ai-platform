@@ -74,6 +74,18 @@ def test_hand_converge_range_is_separate_from_the_arm_range():
         TaskFlowSettings(hand_converge_error_rad=0)
 
 
+def test_recovery_pose_only_enables_recovery_without_required_tags():
+    parsed = TaskFlowSettings.model_validate(
+        {
+            **FLOW,
+            "recovery_pose_file": "small-box-full-poese.json",
+            "recovery_pose_name": "start (small/1)",
+        }
+    )
+    assert parsed.recovery_required_tags == []
+    assert parsed.recovery_pose_name.startswith("start")
+
+
 def test_recovery_fields_round_trip_in_flow():
     payload = {
         **FLOW,

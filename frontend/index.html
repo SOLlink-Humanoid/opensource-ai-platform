@@ -1085,8 +1085,10 @@
                       <hr class="planner-card-divider" />
                       <p class="panel-group-title planner-label">수렴 후 YOLO · 리커버리</p>
                       <p class="planner-meta planner-task-recovery-hint">
-                        목표 자세에 수렴한 뒤 OpenVLA를 다시 탐지하기 전에, 아래 태그가 모두 활성이 아니면
-                        리커버리 자세로 이동하고 OpenVLA로 Phase를 다시 정한 뒤 해당 Phase 동작부터 재시작합니다.
+                        목표 자세에 수렴한 뒤 OpenVLA로 다음 Phase를 보기 전에, 활성 YOLO 태그 중
+                        Phase 카드의「다음 Phase 전 YOLO 태그」·다음 Phase 진입 태그·아래 추가 태그 중
+                        어느 것도 없으면 리커버리 자세로 이동한 뒤 OpenVLA로 Phase를 다시 정하고
+                        그 Phase 동작부터 재시작합니다.
                       </p>
                       <div class="planner-task-flow-grid planner-task-recovery-grid">
                         <label class="planner-task-rule-field">
@@ -1109,7 +1111,7 @@
                         </label>
                       </div>
                       <div class="planner-task-recovery-tags">
-                        <span class="planner-sublabel">다음 탐지 전 필수 YOLO 태그 (모두 활성)</span>
+                        <span class="planner-sublabel">다음 Phase 전환 추가 YOLO 태그 (하나라도 활성이면 통과)</span>
                         <div
                           id="planner-recovery-required-tags"
                           class="yolo-tag-target-picks planner-task-recovery-tag-picks"

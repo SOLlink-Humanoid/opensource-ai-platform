@@ -34,14 +34,27 @@ export function normalizeTrigger(raw) {
   if (!raw || typeof raw !== "object") return base;
   const phaseId = String(raw.phase_id || raw.openvla_phase_id || "").trim();
   const id = String(raw.id || phaseId || "").trim() || newTriggerId();
+  let minCount = Number(raw.yolo_min_count);
+  if (!Number.isFinite(minCount)) minCount = 1;
+  minCount = Math.min(99, Math.max(0, Math.round(minCount)));
+  let endMinCount = Number(raw.end_yolo_min_count);
+  if (!Number.isFinite(endMinCount)) endMinCount = 1;
+  endMinCount = Math.min(99, Math.max(0, Math.round(endMinCount)));
   return {
     id,
     phase_id: phaseId,
     conditions: [],
     actions: normalizeActions(raw),
-    // 허리 "Phase pose" 모드가 읽는 필드
     openvla_profile: String(raw.openvla_profile || "").trim(),
     openvla_phase_id: String(raw.openvla_phase_id || "").trim(),
+    yolo_tag: String(raw.yolo_tag || "").trim(),
+    yolo_label: String(raw.yolo_label || "").trim(),
+    yolo_min_count: minCount,
+    end_openvla_profile: String(raw.end_openvla_profile || "").trim(),
+    end_openvla_phase_id: String(raw.end_openvla_phase_id || "").trim(),
+    end_yolo_tag: String(raw.end_yolo_tag || "").trim(),
+    end_yolo_label: String(raw.end_yolo_label || "").trim(),
+    end_yolo_min_count: endMinCount,
   };
 }
 

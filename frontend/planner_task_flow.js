@@ -42,23 +42,51 @@ export function normalizeTaskFlowSettings(raw) {
   return out;
 }
 
-/** 리커버리 검사가 설정돼 있고, 필요한 YOLO 태그가 모두 활성인지. */
+function normalizeTagName(raw) {
+  return String(raw || "").trim().toLowerCase();
+}
+
+/** 다음 Phase로 넘어갈 때 활성 YOLO 태그 중 하나라도 맞아야 하는 태그 이름 목록. */
+export function advanceTagNamesForNextPhase({
+  currentRule,
+  goalRule,
+  sectionAdapterTags = [],
+  flow,
+}) {
+  const names = new Set();
+  const add = (raw) => {
+    const token = String(raw || "").trim();
+    if (token) names.add(token);
+  };
+  add(currentRule?.end_yolo_tag);
+  add(goalRule?.yolo_tag);
+  for (const tag of sectionAdapterTags || []) add(tag);
+  const settings = normalizeTaskFlowSettings(flow || {});
+  for (const tag of settings.recovery_required_tags || []) add(tag);
+  return [...names];
+}
+
+/**
+ * 활성 YOLO 태그 중 다음 Phase 전환 조건을 하나라도 만족하는지.
+ * 전환 조건 태그가 하나도 없으면 검사하지 않는다 (통과).
+ */
+export function phaseAdvanceYoloGateSatisfied({ advanceTags, activeTags }) {
+  const advance = (advanceTags || []).map(normalizeTagName).filter(Boolean);
+  if (!advance.length) return true;
+  const active = new Set((activeTags || []).map(normalizeTagName).filter(Boolean));
+  return advance.some((tag) => active.has(tag));
+}
+
+/** @deprecated use phaseAdvanceYoloGateSatisfied — kept for older call sites. */
 export function recoveryGateSatisfied(flow, activeTags) {
-  const settings = normalizeTaskFlowSettings(flow);
-  const required = settings.recovery_required_tags;
+  const required = normalizeTaskFlowSettings(flow).recovery_required_tags;
   if (!required.length) return true;
-  if (!settings.recovery_pose_file || !settings.recovery_pose_name) return true;
-  const active = new Set((activeTags || []).map((tag) => String(tag || "").trim()).filter(Boolean));
-  return required.every((tag) => active.has(tag));
+  return phaseAdvanceYoloGateSatisfied({ advanceTags: required, activeTags });
 }
 
 export function recoveryConfigured(flow) {
   const settings = normalizeTaskFlowSettings(flow);
-  return Boolean(
-    settings.recovery_required_tags.length &&
-      settings.recovery_pose_file &&
-      settings.recovery_pose_name
-  );
+  return Boolean(settings.recovery_pose_file && settings.recovery_pose_name);
 }
 
 /**
